@@ -8,6 +8,9 @@ import {
 import { randomUUID } from 'node:crypto';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { inscriptionIsValid } from '../tournaments/inscription-amount';
+import { closeAtFromKickoffs } from '../tournaments/prediction-window';
 
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { UpdatePaymentStatusDto } from './dto/update-payment-status.dto';
@@ -16,6 +19,7 @@ import { UpdatePaymentStatusDto } from './dto/update-payment-status.dto';
 export class PaymentsService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async create(userId: number, dto: CreatePaymentDto) {
@@ -33,21 +37,26 @@ export class PaymentsService {
       }
 
       const now = new Date();
+      const selectedMatches = await tx.tournamentMatch.findMany({
+        where: { tournamentId: dto.tournamentId },
+        select: { match: { select: { date: true } } },
+      });
+      const closeAt = closeAtFromKickoffs(
+        selectedMatches.map((row) => row.match.date),
+      );
+      const registrationEndsAt = closeAt ?? tournament.registrationEndsAt;
 
       if (
         !tournament.active ||
         now < tournament.registrationStartsAt ||
-        now >= tournament.registrationEndsAt
+        now >= registrationEndsAt
       ) {
         throw new BadRequestException(
           'Las inscripciones no están abiertas.',
         );
       }
 
-      if (
-        !Number.isSafeInteger(tournament.inscription) ||
-        tournament.inscription <= 0
-      ) {
+      if (!inscriptionIsValid(tournament.inscription, tournament.currency)) {
         throw new BadRequestException(
           'El valor de inscripción no está configurado correctamente.',
         );
@@ -138,6 +147,51 @@ export class PaymentsService {
         },
       });
     });
+  }
+
+  async statusesForUser(userId: number, paymentIds: number[]) {
+    const ids = [...new Set(
+      paymentIds.filter((id) => Number.isSafeInteger(id) && id > 0),
+    )].slice(0, 20);
+
+    const payments = await this.prisma.payment.findMany({
+      where: {
+        userId,
+        ...(ids.length > 0 ? { id: { in: ids } } : { status: 'PENDING' }),
+      },
+      select: {
+        id: true,
+        status: true,
+        amount: true,
+        currency: true,
+        tournamentId: true,
+        entryId: true,
+        user: { select: { name: true } },
+        tournament: { select: { name: true } },
+      },
+      orderBy: { id: 'desc' },
+      take: 20,
+    });
+
+    const pending = payments.filter((payment) => payment.status === 'PENDING');
+    await Promise.all(pending.map((payment) => this.notifications.notifyPaymentReview({
+      paymentId: payment.id,
+      playerName: payment.user.name?.trim() || 'Un jugador',
+      amount: payment.amount,
+      currency: payment.currency,
+      tournamentId: payment.tournamentId,
+      tournamentName: payment.tournament.name,
+      entryId: payment.entryId,
+    })));
+
+    return {
+      payments: payments.map((payment) => ({
+        id: payment.id,
+        status: payment.status,
+        approved: payment.status === 'APPROVED',
+      })),
+      notified: pending.length > 0,
+    };
   }
 
   async findMyPayments(userId: number) {

@@ -49,6 +49,11 @@ export class TournamentsController {
     return this.tournamentsService.getCurrent();
   }
 
+  @Get('jornadas')
+  listJornadas() {
+    return this.tournamentsService.listJornadas();
+  }
+
   // Historial propio de Pollas, incluidas las finalizadas.
   @Get('my-history')
   @UseGuards(JwtAuthGuard)
@@ -224,13 +229,14 @@ export class TournamentsController {
   ) {
     const data =
       body !== null && typeof body === 'object' && !Array.isArray(body)
-        ? body as { entryId?: number }
+        ? body as { entryId?: number; amount?: number }
         : {};
 
     return this.tournamentsService.markWinnerPaid(
       Number(id),
       Number(data.entryId),
       Number(req.user.id),
+      data.amount,
     );
   }
 
@@ -246,6 +252,9 @@ export class TournamentsController {
       finalized: data.finalized === true,
       closedAt: data.finalized === true ? data.closedAt : null,
       currency: data.currency,
+      prizePlaces: data.prizePlaces,
+      inscriptionPesos: data.inscriptionPesos,
+      registeredPaidPlayers: data.registeredPaidPlayers,
       prizes: data.prizes,
       message: data.prizes ? undefined : data.message,
     };

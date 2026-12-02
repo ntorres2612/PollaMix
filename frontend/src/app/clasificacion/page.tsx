@@ -9,19 +9,25 @@ import { getCurrentUser } from "@/lib/auth";
 import GuestPitch from "@/components/home/GuestPitch";
 import {
   getCurrentPlayerTournament,
+  getJornadas,
+  JornadaOption,
 } from "@/lib/tournaments";
 
-interface Tournament {
-  id: number;
-  name: string;
-  description?: string | null;
-  season: number;
-  leagueId: number;
+function formatJornadaDate(value: string) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return new Intl.DateTimeFormat("es-CO", {
+    timeZone: "America/Bogota",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(date);
 }
 
 export default function ClasificacionPage() {
+  const [jornadas, setJornadas] = useState<JornadaOption[]>([]);
   const [tournament, setTournament] =
-    useState<Tournament | null>(null);
+    useState<JornadaOption | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -46,10 +52,16 @@ export default function ClasificacionPage() {
 
         setCurrentUserId(user?.id);
 
-        const currentTournament = await getCurrentPlayerTournament();
+        const [currentTournament, available] = await Promise.all([
+          getCurrentPlayerTournament(),
+          getJornadas(),
+        ]);
 
+        setJornadas(available);
         setTournament(
-          currentTournament ?? null,
+          available.find((item) => item.id === currentTournament?.id) ??
+            available[0] ??
+            null,
         );
       } catch (err) {
         console.error(
@@ -74,7 +86,7 @@ export default function ClasificacionPage() {
     return (
       <main className="min-h-screen bg-[#071321] text-white">
         <Header />
-        <div className="pt-16">
+        <div className="pt-[calc(5rem+env(safe-area-inset-top))]">
           <GuestPitch
             title="La clasificación es para los jugadores"
             lead="Inicia sesión para ver las posiciones y los puntos. Sin cuenta no mostramos quién va ganando."
@@ -88,19 +100,18 @@ export default function ClasificacionPage() {
     <main className="min-h-screen bg-[#071321] text-white">
       <Header />
 
-      <div className="mx-auto max-w-7xl px-4 pb-16 pt-28 sm:px-6">
-        <section className="mb-10">
-          <p className="text-sm font-bold uppercase tracking-[0.2em] text-red-400">
+      <div className="mx-auto max-w-7xl px-4 pb-16 pt-[calc(7rem+env(safe-area-inset-top))] sm:px-6">
+        <section className="mb-6">
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-red-400">
             Clasificación
           </p>
 
-          <h1 className="mt-2 text-4xl font-black sm:text-5xl">
+          <h1 className="mt-1 text-xl font-black lg:mt-2 lg:text-4xl">
             Ranking de la Polla
           </h1>
 
           <p className="mt-3 max-w-2xl text-slate-400">
-            Consulta la posición y los puntos de los
-            participantes del torneo actual.
+            Consulta la posición, el pronóstico de cada partido y los puntos de los participantes.
           </p>
         </section>
 
@@ -123,12 +134,11 @@ export default function ClasificacionPage() {
           !tournament && (
             <div className="rounded-2xl border border-white/10 bg-slate-900/70 p-10 text-center">
               <h2 className="text-xl font-bold text-white">
-                No hay una Polla activa
+                No hay jornadas
               </h2>
 
               <p className="mt-2 text-slate-400">
-                No existe un torneo disponible para
-                mostrar la clasificación.
+                Todavía no hay una jornada para mostrar la clasificación.
               </p>
             </div>
           )}
@@ -137,16 +147,34 @@ export default function ClasificacionPage() {
           !error &&
           tournament && (
             <section>
-              <div className="mb-6 rounded-2xl border border-white/10 bg-slate-900/60 p-6">
-                <p className="text-sm uppercase tracking-wider text-slate-500">
-                  Torneo actual
-                </p>
+              <div className="mb-4 rounded-2xl border border-white/15 bg-slate-900/60 p-4">
+                <label className="block max-w-xl" htmlFor="jornada">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                    Jornada
+                  </span>
+                  <select
+                    id="jornada"
+                    value={tournament.id}
+                    onChange={(event) => {
+                      const next = jornadas.find(
+                        (item) => item.id === Number(event.target.value),
+                      );
+                      if (next) setTournament(next);
+                    }}
+                    className="mt-2 w-full rounded-xl border border-white/30 bg-slate-950 px-3 py-2.5 text-sm font-bold text-white outline-none focus:border-red-500"
+                  >
+                    {jornadas.map((jornada) => (
+                      <option key={jornada.id} value={jornada.id}>
+                        {jornada.name}
+                        {formatJornadaDate(jornada.firstMatchAt)
+                          ? ` · ${formatJornadaDate(jornada.firstMatchAt)}`
+                          : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-                <h2 className="mt-1 text-2xl font-black text-white">
-                  {tournament.name}
-                </h2>
-
-                <p className="mt-1 text-sm text-slate-400">
+                <p className="mt-3 text-sm text-slate-400">
                   Temporada {tournament.season}
                 </p>
               </div>
@@ -154,6 +182,7 @@ export default function ClasificacionPage() {
               <TournamentRanking
                 tournamentId={tournament.id}
                 currentUserId={currentUserId}
+                showHeading={false}
               />
             </section>
           )}

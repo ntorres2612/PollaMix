@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { TournamentsService } from '../tournaments/tournaments.service';
 import { UsersService } from './users.service';
 
 describe('UsersService', () => {
@@ -23,6 +24,10 @@ describe('UsersService', () => {
         {
           provide: PrismaService,
           useValue: prisma,
+        },
+        {
+          provide: TournamentsService,
+          useValue: { prizeBalances: jest.fn() },
         },
       ],
     }).compile();

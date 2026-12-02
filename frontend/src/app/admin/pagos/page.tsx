@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
-import Header from "@/components/layout/Header";
 import Container from "@/components/ui/Container";
 import { getCurrentUser, isAuthenticated } from "@/lib/auth";
+import { inscriptionAmount, inscriptionCop, presentIncoming, presentInscription } from "@/lib/money";
 import {
   assignIncomingTransfer,
   connectMailbox,
@@ -23,14 +23,6 @@ const STATUS_LABEL: Record<string, string> = {
   REVISAR: "Hay que revisarlo",
   DUPLICADO: "Comprobante ya usado",
 };
-
-function pesos(amount: number) {
-  return amount.toLocaleString("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  });
-}
 
 function when(value: string) {
   return new Date(value).toLocaleString("es-CO", {
@@ -174,18 +166,19 @@ export default function AdminPaymentsPage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-950 text-white">
-      <Header />
+    <div>
       <Container>
-        <div className="mx-auto max-w-4xl py-10">
+        <div className="mx-auto max-w-4xl">
           <p className="text-sm font-semibold uppercase tracking-[0.2em] text-red-400">
             Administración
           </p>
           <h1 className="mt-2 text-4xl font-black">Abonos</h1>
           <p className="mt-3 max-w-2xl text-slate-300">
-            Total Gol valida el abono por el remitente y por el valor. En este ambiente el
-            valor es {(mailbox?.acceptedAmount ?? 16000).toLocaleString('es-CO')} pesos. Si
-            coinciden, le avisa al administrador, habilita la polla y le escribe al jugador.
+            Total Gol valida el abono por el remitente y por el valor.{" "}
+            {inscriptionCop() === 20000
+              ? "En las jornadas 1, 2 y 3 el valor es 16.000 pesos. Desde la cuarta jornada es 20.000 pesos."
+              : `En este ambiente el valor es ${presentInscription(inscriptionAmount())}.`}{" "}
+            Si coinciden, le avisa al administrador, habilita la polla y le escribe al jugador.
           </p>
 
           {banner && (
@@ -310,7 +303,7 @@ export default function AdminPaymentsPage() {
                 <h2 className="text-xl font-black">Dinero que entró</h2>
                 {items.length === 0 ? (
                   <p className="mt-3 text-sm text-slate-400">
-                    Todavía no hay un abono de {(mailbox?.acceptedAmount ?? 16000).toLocaleString('es-CO')} pesos con un remitente que coincida. Los demás pagos no se muestran.
+                    Todavía no hay un abono de {presentInscription(inscriptionAmount())} con un remitente que coincida. Los demás pagos no se muestran.
                   </p>
                 ) : (
                   <ul className="mt-4 space-y-4">
@@ -321,7 +314,7 @@ export default function AdminPaymentsPage() {
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div>
-                            <p className="text-2xl font-black">{pesos(item.amountCOP)}</p>
+                            <p className="text-2xl font-black">{presentIncoming(item.amountCOP, item.fromDomain)}</p>
                             <p className="mt-1 text-sm text-slate-300">
                               {item.payerName ?? "Persona sin nombre en el aviso"}
                               {item.concept ? ` · ${item.concept}` : ""}
@@ -371,6 +364,6 @@ export default function AdminPaymentsPage() {
           ) : null}
         </div>
       </Container>
-    </main>
+    </div>
   );
 }

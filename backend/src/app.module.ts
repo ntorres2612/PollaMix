@@ -17,6 +17,8 @@ import { TournamentsModule } from './tournaments/tournaments.module';
 import { PaymentsModule } from './payments/payments.module';
 import { UsersModule } from './users/users.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { VisitorModule } from './visitor/visitor.module';
+import { WalletModule } from './wallet/wallet.module';
 import { ScheduleModule } from '@nestjs/schedule';
 
 
@@ -38,6 +40,8 @@ import { ScheduleModule } from '@nestjs/schedule';
     PaymentsModule,
     UsersModule,
     NotificationsModule,
+    VisitorModule,
+    WalletModule,
 
   ],
 })

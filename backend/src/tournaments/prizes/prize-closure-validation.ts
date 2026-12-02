@@ -22,6 +22,7 @@ export interface ClosureParticipant {
 export interface ClosureValidationInput {
   tournamentEnded: boolean;
   inscriptionCOP: number;
+  currency?: 'COP' | 'USD';
   matches: ClosureMatch[];
   payments: ClosurePayment[];
   participants: ClosureParticipant[];
@@ -47,7 +48,7 @@ export function validatePrizeClosure(
     !Number.isSafeInteger(input.inscriptionCOP) ||
     input.inscriptionCOP <= 0
   ) {
-    errors.push('La inscripción COP no es válida.');
+    errors.push('La inscripción no es válida.');
   }
 
   if (input.matches.length < 1) {
@@ -116,7 +117,7 @@ export function validatePrizeClosure(
     }
 
     if (
-      payment.currency !== 'COP' ||
+      payment.currency !== (input.currency ?? 'COP') ||
       !Number.isSafeInteger(payment.amount) ||
       payment.amount !== input.inscriptionCOP
     ) {

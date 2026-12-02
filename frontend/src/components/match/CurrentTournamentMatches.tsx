@@ -14,13 +14,14 @@ import {
   type TournamentParticipationStatus,
 } from '@/lib/tournaments';
 import { getCurrentUser } from '@/lib/auth';
+import { presentInscription } from '@/lib/money';
 
-function formatParticipationPrice(amount: number, currency: string): string {
-  const code = currency === 'USD' ? 'USD' : 'COP';
+function formatParticipationPrice(amount: number, currency: string, pesos?: number): string {
+  if (currency === 'USD') return presentInscription(amount, 'USD', pesos);
 
-  return new Intl.NumberFormat(code === 'USD' ? 'en-US' : 'es-CO', {
+  return new Intl.NumberFormat('es-CO', {
     style: 'currency',
-    currency: code,
+    currency: 'COP',
     maximumFractionDigits: 0,
   }).format(amount);
 }
@@ -164,7 +165,7 @@ export default function CurrentTournamentMatches() {
             <div className="rounded-2xl bg-slate-800/80 p-5">
               <p className="text-sm text-slate-400">Valor por participación</p>
               <p className="mt-2 text-2xl font-black text-white">
-                {formatParticipationPrice(tournament.inscription, tournament.currency)}
+                {formatParticipationPrice(tournament.inscription, tournament.currency, tournament.inscriptionPesos)}
               </p>
             </div>
             <div className="rounded-2xl bg-slate-800/80 p-5">
@@ -194,7 +195,7 @@ export default function CurrentTournamentMatches() {
             <div className="mt-6">
               {!currentUser && registrationOpen && (
                 <Link href="/login" className="inline-block rounded-xl bg-red-600 px-8 py-4 font-black text-white transition hover:bg-red-500">
-                  Participar · {formatParticipationPrice(tournament.inscription, tournament.currency)}
+                  Participar · {formatParticipationPrice(tournament.inscription, tournament.currency, tournament.inscriptionPesos)}
                 </Link>
               )}
 
@@ -222,7 +223,7 @@ export default function CurrentTournamentMatches() {
                   disabled={joining}
                   className="rounded-xl bg-red-600 px-8 py-4 font-black text-white transition hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {joining ? 'Registrando inscripción...' : `Participar · ${formatParticipationPrice(tournament.inscription, tournament.currency)}`}
+                  {joining ? 'Registrando inscripción...' : `Participar · ${formatParticipationPrice(tournament.inscription, tournament.currency, tournament.inscriptionPesos)}`}
                 </button>
               )}
 

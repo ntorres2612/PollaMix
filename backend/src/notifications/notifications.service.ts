@@ -14,6 +14,7 @@ type PrizePaidNotice = {
   tournamentName: string;
   position: number | null;
   amountCOP: number;
+  balanceCOP?: number;
   paidAt: Date;
 };
 
@@ -24,7 +25,9 @@ export class NotificationsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async notifyPrizePaid(notice: PrizePaidNotice) {
-    const title = 'Tu premio fue pagado';
+    const title = notice.balanceCOP && notice.balanceCOP > 0
+      ? 'Recibiste un abono de tu premio'
+      : 'Tu premio fue pagado';
     const body = this.prizePaidText(notice);
     const existing = await this.prisma.notification.findUnique({
       where: { payoutId: notice.payoutId },
@@ -106,15 +109,18 @@ export class NotificationsService {
     tournamentId: number;
     entryId: number;
     amountCOP: number;
+    currency?: 'COP' | 'USD';
   }) {
     const player = await this.prisma.user.findUnique({
       where: { id: notice.userId },
       select: { name: true },
     });
-    const amount = new Intl.NumberFormat('es-CO', {
+    const dollars = notice.currency === 'USD' || !Number.isInteger(notice.amountCOP);
+    const amount = new Intl.NumberFormat(dollars ? 'en-US' : 'es-CO', {
       style: 'currency',
-      currency: 'COP',
-      maximumFractionDigits: 0,
+      currency: dollars ? 'USD' : 'COP',
+      minimumFractionDigits: dollars ? 2 : 0,
+      maximumFractionDigits: dollars ? 2 : 0,
     }).format(notice.amountCOP);
     const who = player?.name?.trim() || 'Un jugador';
 
@@ -125,6 +131,173 @@ export class NotificationsService {
       body: `Entró ${amount}. ${who} ya quedó habilitado para apostar.`,
     });
     await this.notifySlipPaid(notice);
+  }
+
+  async notifyPaymentReview(notice: {
+    paymentId: number;
+    playerName: string;
+    amount: number;
+    currency: string;
+    tournamentId: number;
+    tournamentName: string;
+    entryId: number | null;
+  }) {
+    const dollars = notice.currency === 'USD' || !Number.isInteger(notice.amount);
+    const amount = new Intl.NumberFormat(dollars ? 'en-US' : 'es-CO', {
+      style: 'currency',
+      currency: dollars ? 'USD' : 'COP',
+      minimumFractionDigits: dollars ? 2 : 0,
+      maximumFractionDigits: dollars ? 2 : 0,
+    }).format(notice.amount);
+    const title = 'Verifica y aprueba un pago';
+    const body =
+      `${notice.playerName} dice que ya pagó ${amount} de ${notice.tournamentName}. ` +
+      `Código GP${notice.paymentId}. Verifica el pago y apruébalo.`;
+    const admins = await this.prisma.user.findMany({
+      where: { role: 'ADMIN' },
+      select: { id: true },
+    });
+
+    for (const admin of admins) {
+      const existing = await this.prisma.notification.findFirst({
+        where: {
+          userId: admin.id,
+          kind: 'PAYMENT_REVIEW',
+          readAt: null,
+          body: { contains: `GP${notice.paymentId}` },
+        },
+        select: { id: true },
+      });
+      if (existing) continue;
+
+      try {
+        await this.prisma.notification.create({
+          data: {
+            userId: admin.id,
+            kind: 'PAYMENT_REVIEW',
+            title,
+            body,
+            tournamentId: notice.tournamentId,
+            entryId: notice.entryId,
+          },
+        });
+      } catch {
+        continue;
+      }
+
+      await this.sendMail(
+        admin.id,
+        title,
+        body,
+        'No se pudo enviar el correo para verificar el pago.',
+      );
+    }
+  }
+
+  async notifyWalletReview(notice: {
+    topUpId: number;
+    playerName: string;
+    amount: number;
+  }) {
+    const amount = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(notice.amount);
+    const title = 'Verifica una recarga de saldo';
+    const body =
+      `${notice.playerName} dice que ya transfirió ${amount} desde su banco. ` +
+      `Código WR${notice.topUpId}. Confirma la recarga cuando el dinero esté en la cuenta.`;
+    await this.notifyAdmins('WALLET_RECHARGE_REVIEW', title, body, `WR${notice.topUpId}`);
+  }
+
+  async notifyWalletStake(notice: {
+    stakeId: number;
+    playerName: string;
+    amount: number;
+    tournamentName: string;
+  }) {
+    const amount = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(notice.amount);
+    const title = 'Aprueba un descuento de saldo';
+    const body =
+      `${notice.playerName} pide descontar ${amount} de su saldo para pagar ${notice.tournamentName}. ` +
+      `Aprueba el descuento ${notice.stakeId}.`;
+    await this.notifyAdmins('WALLET_STAKE', title, body, `descuento ${notice.stakeId}`);
+  }
+
+  async notifyWalletWithdrawal(notice: {
+    withdrawalId: number;
+    playerName: string;
+    amount: number;
+    method: string;
+    account: string;
+    holder: string;
+  }) {
+    const amount = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(notice.amount);
+    const title = 'Envía un retiro a una cuenta bancaria';
+    const body =
+      `${notice.playerName} retira ${amount} por ${notice.method}. ` +
+      `Titular ${notice.holder}. Cuenta ${notice.account}. ` +
+      `Envía la transferencia y confirma el retiro ${notice.withdrawalId}.`;
+    await this.notifyAdmins('WALLET_WITHDRAWAL', title, body, `retiro ${notice.withdrawalId}`);
+  }
+
+  async notifyWalletPayoutTest(notice: {
+    withdrawalId: number;
+    playerName: string;
+    amount: number;
+    method: string;
+    account: string;
+    holder: string;
+  }) {
+    const amount = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(notice.amount);
+    const title = 'Retiro de prueba enviado';
+    const body =
+      `En QA, ${notice.playerName} retiró ${amount} por ${notice.method}. ` +
+      `Titular ${notice.holder}. Cuenta ${notice.account}. ` +
+      `El envío ${notice.withdrawalId} es simulado: no tienes que transferir.`;
+    await this.notifyAdmins('WALLET_WITHDRAWAL', title, body, `retiro ${notice.withdrawalId}`);
+  }
+
+  private async notifyAdmins(kind: string, title: string, body: string, marker: string) {
+    const admins = await this.prisma.user.findMany({
+      where: { role: 'ADMIN' },
+      select: { id: true },
+    });
+
+    for (const admin of admins) {
+      const existing = await this.prisma.notification.findFirst({
+        where: { userId: admin.id, kind, readAt: null, body: { contains: marker } },
+        select: { id: true },
+      });
+      if (existing) continue;
+
+      try {
+        await this.prisma.notification.create({
+          data: { userId: admin.id, kind, title, body },
+        });
+      } catch {
+        continue;
+      }
+
+      await this.sendMail(admin.id, title, body, 'No se pudo enviar el correo del saldo.');
+    }
   }
 
   async notifyIncoming(notice: {
@@ -173,6 +346,7 @@ export class NotificationsService {
           kind: true,
           title: true,
           body: true,
+          tournamentId: true,
           readAt: true,
           createdAt: true,
         },
@@ -209,11 +383,16 @@ export class NotificationsService {
   }
 
   private prizePaidText(notice: PrizePaidNotice) {
-    const amount = new Intl.NumberFormat('es-CO', {
-      style: 'currency',
-      currency: 'COP',
-      maximumFractionDigits: 0,
-    }).format(notice.amountCOP);
+    const money = (value: number) => {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }).format(value);
+    };
+    const amount = money(notice.amountCOP);
+    const balance = money(notice.balanceCOP ?? 0);
     const when = new Intl.DateTimeFormat('es-CO', {
       dateStyle: 'long',
       timeStyle: 'short',
@@ -223,9 +402,13 @@ export class NotificationsService {
       ? `, puesto ${notice.position},`
       : '';
 
+    const settlement = notice.balanceCOP && notice.balanceCOP > 0
+      ? `Quedó un saldo de ${balance}.`
+      : 'El saldo de este premio quedó en cero.';
+
     return (
-      `Tu premio de ${notice.tournamentName}${place} por ${amount} ` +
-      `fue pagado el ${when}. El pago quedó registrado y el saldo de este premio quedó en cero.`
+      `Se registró un pago de ${amount} por tu premio de ${notice.tournamentName}${place} ` +
+      `el ${when}. ${settlement}`
     );
   }
 

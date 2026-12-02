@@ -887,6 +887,7 @@ export class PrizeClosureService {
             id: true,
             currency: true,
             inscription: true,
+            prizePlaces: true,
             registrationEndsAt: true,
             endsAt: true,
             resultsPublishedAt: true,
@@ -934,9 +935,9 @@ export class PrizeClosureService {
           throw new NotFoundException('La Polla no existe.');
         }
 
-        if (tournament.currency !== 'COP') {
+        if (tournament.currency !== 'COP' && tournament.currency !== 'USD') {
           throw new BadRequestException(
-            'El cierre solo admite pesos colombianos.',
+            'La moneda de la Polla no es válida.',
           );
         }
 
@@ -1009,6 +1010,7 @@ export class PrizeClosureService {
         const validation = validatePrizeClosure({
           tournamentEnded: now >= tournament.endsAt,
           inscriptionCOP: tournament.inscription,
+          currency: tournament.currency === 'USD' ? 'USD' : 'COP',
           matches: matches.map((item) => item.match),
           payments: approved,
           participants: tournament.participants.map((participant) => ({
@@ -1112,6 +1114,9 @@ export class PrizeClosureService {
                 ),
               }));
 
+        const storedPlaces = tournament.prizePlaces;
+        const places: 2 | 3 = storedPlaces === 2 || storedPlaces === 3 ? storedPlaces : 3;
+
         const distribution = calculatePrizeDistribution(
           validation.revenueCOP,
           candidates.map((candidate) => {
@@ -1126,6 +1131,7 @@ export class PrizeClosureService {
 
             return slip;
           }),
+          places,
         );
 
         const winners = distribution.winners.map((winner) => ({
@@ -1163,7 +1169,7 @@ export class PrizeClosureService {
         return tx.tournamentPrizeClosure.create({
           data: {
             tournamentId,
-            currency: 'COP',
+            currency: tournament.currency,
             paidPlayers: validation.paidPlayers,
             revenueCOP: distribution.revenueCOP,
             prizePoolCOP: distribution.prizePoolCOP,

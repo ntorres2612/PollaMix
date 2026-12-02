@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
+import Header from "@/components/layout/Header";
 import { getToken } from "@/lib/auth";
 import PhoneField from "@/components/PhoneField";
 import { DEFAULT_COUNTRY_ISO } from "@/lib/country-codes";
@@ -160,13 +160,10 @@ export default function ProfilePage() {
   }
 
   return (
-    <main className="min-h-screen bg-[#071321] px-5 py-14 text-white">
-      <div className="mx-auto max-w-xl">
-        <Link href="/" className="text-sm text-red-400 hover:underline">
-          ← Volver al inicio
-        </Link>
-
-        <h1 className="mt-10 text-3xl font-black">Mi perfil</h1>
+    <main className="min-h-screen bg-[#071321] text-white">
+      <Header />
+      <div className="mx-auto max-w-xl px-5 pb-16 pt-[calc(7rem+env(safe-area-inset-top))]">
+        <h1 className="text-3xl font-black">Mi perfil</h1>
         <p className="mt-2 text-slate-400">
           Actualiza tus datos de contacto para recibir información
           relacionada con tu participación y los premios.

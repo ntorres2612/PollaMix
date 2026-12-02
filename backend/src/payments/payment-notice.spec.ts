@@ -1,8 +1,10 @@
 import {
+  amountFits,
   decideNotice,
   namesMatch,
   parsePaymentNotice,
   readTestAmount,
+  remainderCop,
   senderAuthenticated,
 } from './payment-notice';
 import { openToken, readMailboxState, sealToken, signMailboxState } from './mailbox-secret';
@@ -26,6 +28,7 @@ describe('avisos de abono', () => {
     expect(notice.amountCOP).toBe(16000);
     expect(notice.payerName).toBe('Juan Pérez');
     expect(notice.paymentCode).toBe(804);
+    expect(notice.walletCode).toBeNull();
     expect(notice.bankReference).toBe('AB12CD34');
   });
 
@@ -50,6 +53,17 @@ describe('avisos de abono', () => {
     expect(notice.amountCOP).toBe(500);
     expect(notice.payerName).toBe('Ana Gómez');
     expect(notice.paymentCode).toBeNull();
+  });
+
+  it('lee el código de una recarga de saldo', () => {
+    const notice = parsePaymentNotice(
+      'Recibiste una transferencia',
+      'Juan Pérez te envió $10.00\nMensaje: WR15',
+    );
+
+    expect(notice.paymentCode).toBeNull();
+    expect(notice.walletCode).toBe(15);
+    expect(notice.ambiguousCode).toBe(false);
   });
 
   it('no toma un envío como si fuera un abono', () => {
@@ -185,12 +199,48 @@ describe('avisos de abono', () => {
     ).toBe('REVISAR');
   });
 
+  it('lee un abono de 0.50 y lo hace coincidir con la inscripción en dólares', () => {
+    const signedAmount = parsePaymentNotice(
+      'Recibiste una transferencia',
+      'Ana Gómez te envió $0.50\nMensaje: GP4',
+    );
+    const nequi = parsePaymentNotice(
+      '¡Recibiste plata por Bre-B!',
+      'Recibiste 0,50 de Ana Gómez el 21 de noviembre de 2026 a las 11:10 a.m.',
+    );
+
+    expect(signedAmount.amountCOP).toBe(0.5);
+    expect(signedAmount.paymentCode).toBe(4);
+    expect(nequi.amountCOP).toBe(0.5);
+    expect(amountFits(0.5, 0.5, 0.5)).toBe(true);
+    expect(amountFits(2034, 6, null, 20000, remainderCop(20000, 17966))).toBe(true);
+    expect(amountFits(20000, 6, null, 20000, remainderCop(20000, 17966))).toBe(false);
+    expect(amountFits(0.5, 0.5, null)).toBe(true);
+    expect(
+      decideNotice({
+        looksLikeCredit: true,
+        amountCOP: 0.5,
+        allowlisted: true,
+        authenticated: true,
+        paymentCode: 4,
+        ambiguousCode: false,
+        referenceAlreadyUsed: false,
+        paymentStatus: 'PENDING',
+        amountMatches: true,
+        hasEntry: true,
+      }),
+    ).toMatchObject({ status: 'ASIGNADO', approve: true });
+  });
+
   it('en producción no acepta el valor de prueba', () => {
     expect(readTestAmount('100', 'development')).toBe(100);
     expect(readTestAmount('100', 'production')).toBeNull();
     expect(readTestAmount('100', 'production', false)).toBeNull();
     expect(readTestAmount('100', 'production', true)).toBe(100);
     expect(readTestAmount('16000', 'development')).toBeNull();
+    expect(readTestAmount('0.5', 'development')).toBe(0.5);
+    expect(readTestAmount('0.5', 'production', true)).toBe(0.5);
+    expect(readTestAmount('0.5', 'production')).toBeNull();
   });
 
   it('ignora un aviso sin código cuando el valor no está marcado como inscripción', () => {

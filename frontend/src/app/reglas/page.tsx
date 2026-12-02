@@ -31,7 +31,7 @@ const sections = [
   },
   {
     title: "8. Pagos y premios",
-    text: "Quienes empatan en puntos comparten el puesto. El premio de ese puesto se divide entre ellos, y el siguiente puntaje ocupa el puesto siguiente. La clasificación es pública. El valor que corresponde a cada ganador y la ganancia de la Polla los consulta únicamente el administrador.",
+    text: "El valor de la Polla lo define el administrador al crear la jornada. El premio se divide entre los ganadores, según las posiciones habilitadas en esa jornada. Quienes empatan en puntos comparten el puesto. El premio de ese puesto se divide entre ellos, y el siguiente puntaje ocupa el puesto siguiente. La clasificación es pública. El valor que corresponde a cada ganador y la ganancia de la Polla los consulta únicamente el administrador.",
   },
   {
     title: "9. Reclamaciones",

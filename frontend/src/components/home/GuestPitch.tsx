@@ -6,12 +6,12 @@ const highlights = [
     text: "Cada polla reúne diez partidos. Tú eliges local, empate o visitante.",
   },
   {
-    title: "Tres premios",
-    text: "El fondo de la polla se reparte entre el primer, el segundo y el tercer lugar.",
+    title: "Premios",
+    text: "El premio se reparte entre los ganadores de cada jornada, según las posiciones habilitadas.",
   },
   {
-    title: "Pago con dale",
-    text: "Escaneas el QR, pagas tu inscripción y envías el soporte para quedar activo.",
+    title: "Pago con Zelle, Bre-B o ACH",
+    text: "Pagas la inscripción por Zelle, por Bre-B de dale, por Bre-B de ARQ o por transferencia ACH. Cualquiera deja la inscripción activa.",
   },
 ];
 

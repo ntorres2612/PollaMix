@@ -27,17 +27,87 @@
    BODY
 =========== */
 
+html{
+  -webkit-text-size-adjust:100%;
+  text-size-adjust:100%;
+}
+
 body{
 
   background:var(--background);
   color:var(--text);
 
   font-family:
-  Inter,
-  ui-sans-serif,
+  -apple-system,
+  BlinkMacSystemFont,
   system-ui,
   sans-serif;
 
+  -webkit-font-smoothing:antialiased;
+
+}
+
+/* Celular: misma escala en la app y en el navegador, aunque pidan el sitio de escritorio. */
+@media (max-width:1023px), (max-device-width:500px){
+  :root{
+    --text-xs:.75rem;
+    --text-xs--line-height:1rem;
+    --text-sm:.8125rem;
+    --text-sm--line-height:1.15rem;
+    --text-base:.9375rem;
+    --text-base--line-height:1.35rem;
+    --text-lg:1rem;
+    --text-lg--line-height:1.4rem;
+    --text-xl:1.0625rem;
+    --text-xl--line-height:1.4rem;
+    --text-2xl:1.1875rem;
+    --text-2xl--line-height:1.45rem;
+    --text-3xl:1.3125rem;
+    --text-3xl--line-height:1.55rem;
+    --text-4xl:1.5rem;
+    --text-4xl--line-height:1.7rem;
+    --text-5xl:1.75rem;
+    --text-5xl--line-height:1.15;
+    --text-6xl:1.875rem;
+    --text-6xl--line-height:1.15;
+    --font-weight-black:700;
+    --font-weight-extrabold:700;
+  }
+
+  .lg\:text-\[76px\]{
+    font-size:1.75rem;
+    line-height:1.15;
+  }
+}
+
+html.phone-app{
+  --text-xs:.75rem;
+  --text-xs--line-height:1rem;
+  --text-sm:.8125rem;
+  --text-sm--line-height:1.15rem;
+  --text-base:.9375rem;
+  --text-base--line-height:1.35rem;
+  --text-lg:1rem;
+  --text-lg--line-height:1.4rem;
+  --text-xl:1.0625rem;
+  --text-xl--line-height:1.4rem;
+  --text-2xl:1.1875rem;
+  --text-2xl--line-height:1.45rem;
+  --text-3xl:1.3125rem;
+  --text-3xl--line-height:1.55rem;
+  --text-4xl:1.5rem;
+  --text-4xl--line-height:1.7rem;
+  --text-5xl:1.75rem;
+  --text-5xl--line-height:1.15;
+  --text-6xl:1.875rem;
+  --text-6xl--line-height:1.15;
+  --font-weight-black:700;
+  --font-weight-extrabold:700;
+}
+
+html.phone-app .lg\:text-\[76px\]{
+  font-size:1.75rem;
+  line-height:1.15;
 }
 
 /* ===========

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="40" viewBox="0 0 132 40" fill="none">
+  <rect width="132" height="40" rx="8" fill="#123A73"/>
+  <circle cx="22" cy="20" r="9" stroke="#FFFFFF" stroke-width="1.6"/>
+  <ellipse cx="22" cy="20" rx="4.2" ry="9" stroke="#FFFFFF" stroke-width="1.4"/>
+  <path d="M13 20h18M14.4 16.2h15.2M14.4 23.8h15.2" stroke="#FFFFFF" stroke-width="1.2"/>
+  <text x="40" y="26" fill="#FFFFFF" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="700">ACH</text>
+</svg>

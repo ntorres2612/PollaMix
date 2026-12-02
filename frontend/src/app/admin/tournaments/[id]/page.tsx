@@ -11,6 +11,7 @@ import {
   getCurrentUser,
   isAuthenticated,
 } from '@/lib/auth';
+import { presentCollected, presentInscription, presentParticipantPrize } from '@/lib/money';
 
 import {
   buildAdminSlips,
@@ -457,7 +458,7 @@ export default function AdminTournamentDetailPage() {
                 </p>
 
                 <p className="mt-2 text-2xl font-black">
-                  {`$${tournament.inscription.toLocaleString('es-CO')}`}
+                  {presentInscription(tournament.inscription, 'USD', tournament.inscriptionPesos)}
                 </p>
               </div>
 
@@ -469,16 +470,21 @@ export default function AdminTournamentDetailPage() {
                 <p className="mt-2 text-2xl font-black">
                   {prizes?.finalized &&
                   typeof prizes.prizePoolCOP === 'number'
-                    ? prizes.prizePoolCOP.toLocaleString('es-CO', {
-                        style: 'currency',
-                        currency: 'COP',
-                        maximumFractionDigits: 0,
-                      })
+                    ? presentCollected(
+                        'pool',
+                        prizes.registeredPaidPlayers ?? 0,
+                        prizes.currency,
+                        prizes.prizePoolCOP,
+                        prizes.prizePlaces === 2 ? 2 : 3,
+                        prizes.inscriptionPesos,
+                      )
                     : 'Según inscritos'}
                 </p>
                 {!prizes?.finalized && (
                   <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                    67,81% de lo recaudado: 70% / 20% / 10%.
+                    {prizes?.prizePlaces === 2
+                      ? "Esta jornada premia a 2 ganadores."
+                      : "Esta jornada premia a 3 ganadores."}
                   </p>
                 )}
               </div>
@@ -574,24 +580,24 @@ export default function AdminTournamentDetailPage() {
                       {
                         label: 'Total recaudado',
                         amount: prizes.revenueCOP,
-                        money: true,
+                        part: 'revenue' as const,
                       },
                       {
                         label: 'Bolsa total de premios',
                         amount: prizes.prizePoolCOP,
-                        money: true,
+                        part: 'pool' as const,
                       },
                       {
                         label: 'Ganancia del administrador',
                         amount: prizes.profitCOP,
-                        money: true,
+                        part: 'profit' as const,
                       },
                       {
                         label: 'Participantes pagados',
                         amount: prizes.registeredPaidPlayers,
-                        money: false,
+                        part: null,
                       },
-                    ].map(({ label, amount, money }) => (
+                    ].map(({ label, amount, part }) => (
                       <div
                         key={label}
                         className="rounded-2xl border border-white/5 bg-slate-950/60 p-5"
@@ -601,12 +607,15 @@ export default function AdminTournamentDetailPage() {
                         </p>
                         <p className="mt-2 text-2xl font-black text-white">
                           {typeof amount === 'number' && Number.isFinite(amount)
-                            ? money
-                              ? amount.toLocaleString('es-CO', {
-                                  style: 'currency',
-                                  currency: 'COP',
-                                  maximumFractionDigits: 0,
-                                })
+                            ? part
+                              ? presentCollected(
+                                  part,
+                                  prizes.registeredPaidPlayers ?? 0,
+                                  prizes.currency,
+                                  amount,
+                                  prizes.prizePlaces === 2 ? 2 : 3,
+                                  prizes.inscriptionPesos,
+                                )
                               : amount.toLocaleString('es-CO')
                             : '—'}
                         </p>
@@ -615,20 +624,25 @@ export default function AdminTournamentDetailPage() {
                   </div>
                 </div>
 
-                <div className="mt-6 grid gap-4 sm:grid-cols-3">
+                <div className={`mt-6 grid gap-4 ${prizes.prizePlaces === 2 ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}>
                   {[
-                    ['Primer lugar', prizes.prizes.first],
-                    ['Segundo lugar', prizes.prizes.second],
-                    ['Tercer lugar', prizes.prizes.third],
-                  ].map(([label, amount]) => (
+                    ['Primer lugar', prizes.prizes.first, 'first'],
+                    ['Segundo lugar', prizes.prizes.second, 'second'],
+                    ...(prizes.prizePlaces === 2
+                      ? []
+                      : [['Tercer lugar', prizes.prizes.third, 'third']]),
+                  ].map(([label, amount, part]) => (
                     <div key={String(label)} className="rounded-xl bg-slate-950/60 p-5">
                       <p className="text-sm text-slate-400">{label}</p>
                       <p className="mt-2 text-xl font-black">
-                        {Number(amount).toLocaleString('es-CO', {
-                          style: 'currency',
-                          currency: 'COP',
-                          maximumFractionDigits: 0,
-                        })}
+                        {presentCollected(
+                          part as 'first' | 'second' | 'third',
+                          prizes.registeredPaidPlayers ?? 0,
+                          prizes.currency,
+                          Number(amount),
+                          prizes.prizePlaces === 2 ? 2 : 3,
+                          prizes.inscriptionPesos,
+                        )}
                       </p>
                     </div>
                   ))}
@@ -636,11 +650,14 @@ export default function AdminTournamentDetailPage() {
 
                 <p className="mt-4 text-sm text-slate-400">
                   Participantes pagados: {prizes.registeredPaidPlayers ?? 0}.
-                  Bolsa: {Number(prizes.prizePoolCOP ?? 0).toLocaleString('es-CO', {
-                    style: 'currency',
-                    currency: 'COP',
-                    maximumFractionDigits: 0,
-                  })}.
+                  Bolsa: {presentCollected(
+                    'pool',
+                    prizes.registeredPaidPlayers ?? 0,
+                    prizes.currency,
+                    Number(prizes.prizePoolCOP ?? 0),
+                    prizes.prizePlaces === 2 ? 2 : 3,
+                    prizes.inscriptionPesos,
+                  )}.
                 </p>
 
                 {prizes?.finalized && (
@@ -711,11 +728,16 @@ export default function AdminTournamentDetailPage() {
                           )}
                         </div>
                         <strong>
-                          {winner.amountCOP.toLocaleString('es-CO', {
-                            style: 'currency',
-                            currency: 'COP',
-                            maximumFractionDigits: 0,
-                          })}
+                          {presentParticipantPrize(
+                            winner.prizePesos,
+                            winner,
+                            winners,
+                            prizes.registeredPaidPlayers ?? 0,
+                            prizes.currency,
+                            winner.amountCOP,
+                            prizes.prizePlaces === 2 ? 2 : 3,
+                            prizes.inscriptionPesos,
+                          )}
                         </strong>
                       </div>
                     ))}

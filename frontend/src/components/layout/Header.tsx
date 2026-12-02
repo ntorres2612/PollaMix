@@ -5,7 +5,7 @@ import Navbar from "./Navbar";
 
 export default function Header() {
   return (
-    <header className="fixed left-0 top-0 z-50 w-full border-b border-slate-800 bg-slate-950/90 backdrop-blur-xl">
+    <header className="fixed left-0 top-0 z-50 w-full border-b border-slate-800 bg-slate-950/90 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
       <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="flex h-20 items-center justify-between">
           {/* Identidad Total Gol: símbolo vectorial y nombre */}

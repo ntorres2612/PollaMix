@@ -13,6 +13,7 @@ import { useRouter } from "next/navigation";
 import Header from "@/components/layout/Header";
 import TeamLogo from "@/components/match/TeamLogo";
 import BreBPaymentCard from "@/components/payments/BreBPaymentCard";
+import { usesUsd } from "@/lib/money";
 
 import {
   createPayment,
@@ -43,6 +44,11 @@ const OUTCOMES: { value: Outcome; label: string }[] = [
   { value: "DRAW", label: "Empate" },
   { value: "AWAY", label: "Visitante" },
 ];
+
+function dueInscriptionPesos(full?: number | null, applied?: number | null) {
+  if (!full || !applied || applied <= 0 || applied >= full) return full ?? undefined;
+  return full - applied;
+}
 
 function receiptWhatsappLink(tournamentName: string) {
   const whatsappNumber = (process.env.NEXT_PUBLIC_WHATSAPP_NUMBER ?? "").replace(
@@ -100,6 +106,22 @@ function getMatchStarted(
     new Date(date).getTime() <=
     Date.now()
   );
+}
+
+const PREDICTION_LEAD_MS = 10 * 60 * 1000;
+
+function predictionDeadline(
+  matches: Array<{ date: string }>,
+) {
+  const kickoffs = matches
+    .map((match) => new Date(match.date).getTime())
+    .filter((time) => Number.isFinite(time));
+
+  if (kickoffs.length === 0) {
+    return null;
+  }
+
+  return Math.min(...kickoffs) - PREDICTION_LEAD_MS;
 }
 
 
@@ -300,6 +322,9 @@ export default function PredictionsPage() {
   const selectedCount = matches.filter(
     (match) => drafts[match.id] !== undefined,
   ).length;
+  const deadlineMs = predictionDeadline(matches);
+  const predictionsLocked =
+    deadlineMs !== null && now >= deadlineMs;
 
   async function handleSaveAll() {
     if (!tournament || saving) {
@@ -313,6 +338,13 @@ export default function PredictionsPage() {
     ) {
       setError(
         "Elige Local, Empate o Visitante en cada partido.",
+      );
+      return;
+    }
+
+    if (predictionsLocked) {
+      setError(
+        "El pronóstico cierra 10 minutos antes del primer partido.",
       );
       return;
     }
@@ -599,13 +631,19 @@ export default function PredictionsPage() {
                 Envía tu comprobante
               </h2>
               <p className="mt-3 text-sm leading-6 text-slate-300">
-                Este pronóstico ya está guardado. En el mensaje de la transferencia escribe el código GP.
-                Cuando el dinero entre a la cuenta, ese pronóstico queda pagado.
+                {usesUsd()
+                  ? "Este pronóstico ya está guardado. Paga por Zelle, Bre-B de dale, Bre-B de ARQ o transferencia ACH y escribe el código GP. Cuando el pago ya se haya realizado, pulsa Verificar pago."
+                  : "Este pronóstico ya está guardado. En el mensaje de la transferencia escribe el código GP. Cuando el dinero entre a la cuenta, ese pronóstico queda pagado."}
               </p>
               <BreBPaymentCard
                 amount={tournament.inscription}
+                inscriptionPesos={dueInscriptionPesos(
+                  tournament.inscriptionPesos,
+                  entries.find((entry) => entry.payment?.id === receiptPaymentId)?.payment?.appliedPesos,
+                )}
                 currency={tournament.currency}
                 conceptCodes={receiptPaymentId ? [`GP${receiptPaymentId}`] : []}
+                onVerified={() => { void loadData(true); }}
               />
               {receiptWhatsappLink(tournament.name) ? (
                 <a
@@ -859,7 +897,8 @@ export default function PredictionsPage() {
 
                   const locked =
                     started ||
-                    saving;
+                    saving ||
+                    predictionsLocked;
 
                   return (
                     <article
@@ -1071,9 +1110,14 @@ export default function PredictionsPage() {
               <p className="mt-2 text-sm text-slate-400">
                 Elige Local, Empate o Visitante en todos los partidos y guarda una sola vez. Este pronóstico tiene su propio pago.
               </p>
+              <p className="mt-2 text-sm text-slate-300">
+                {deadlineMs
+                  ? `El pronóstico cierra 10 minutos antes del primer partido: ${formatDateLong(new Date(deadlineMs).toISOString())}.`
+                  : "El pronóstico cierra 10 minutos antes del primer partido."}
+              </p>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || predictionsLocked}
                 onClick={() => void handleSaveAll()}
                 className="mt-5 rounded-xl bg-red-600 px-8 py-3 text-sm font-black uppercase tracking-wide text-white transition hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -1092,7 +1136,7 @@ export default function PredictionsPage() {
           </h3>
 
           <p className="mt-2 text-sm leading-6 text-blue-200/70">
-            En cada partido elige si gana el local, empatan o gana el visitante. Al guardar, los 10 pronósticos quedan pendientes y se abre el comprobante de pago. Cuando el pago se aprueba, participas.
+            En cada partido elige si gana el local, empatan o gana el visitante. El pronóstico cierra 10 minutos antes del primer partido. Al guardar, los pronósticos quedan pendientes y se abre el comprobante de pago. Cuando el pago se aprueba, participas.
           </p>
 
         </section>
@@ -1114,14 +1158,20 @@ export default function PredictionsPage() {
               Envía tu comprobante
             </h2>
             <p className="mt-3 text-sm leading-6 text-slate-300">
-              Tus 10 pronósticos quedaron guardados en estado pendiente.
-              En el mensaje de la transferencia escribe el código GP. Cuando el dinero entre a la cuenta, participas.
+              {usesUsd()
+                ? "Tus pronósticos quedaron guardados en estado pendiente. Paga por Zelle, Bre-B de dale, Bre-B de ARQ o transferencia ACH y escribe el código GP. Cuando el pago ya se haya realizado, pulsa Verificar pago."
+                : "Tus pronósticos quedaron guardados en estado pendiente. En el mensaje de la transferencia escribe el código GP. Cuando el dinero entre a la cuenta, participas."}
             </p>
 
             <BreBPaymentCard
               amount={tournament.inscription}
+              inscriptionPesos={dueInscriptionPesos(
+                tournament.inscriptionPesos,
+                entries.find((entry) => entry.payment?.id === receiptPaymentId)?.payment?.appliedPesos,
+              )}
               currency={tournament.currency}
               conceptCodes={receiptPaymentId ? [`GP${receiptPaymentId}`] : []}
+              onVerified={() => { void loadData(true); }}
             />
 
             {receiptWhatsappLink(tournament.name) ? (

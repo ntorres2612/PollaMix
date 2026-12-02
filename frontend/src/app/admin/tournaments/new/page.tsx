@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
-import Container from '@/components/ui/Container';
 import { getCurrentUser, isAuthenticated } from '@/lib/auth';
 import {
   getUpcomingBoard,
@@ -11,6 +10,7 @@ import {
   UpcomingChampionship,
   UpcomingMatch,
 } from '@/lib/tournaments';
+import { inscriptionAmount, inscriptionCop } from '@/lib/money';
 import { countryNameEs, teamNameEs } from '@/lib/team-name';
 import { leagueNameEs, roundNameEs } from '@/lib/league-name';
 
@@ -34,7 +34,27 @@ function formatKickoff(value: string) {
     month: 'short',
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: 'America/Bogota',
   });
+}
+
+function bogotaDayKey(value: string) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Bogota',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(value));
+}
+
+function bogotaDayTitle(value: string) {
+  const label = new Intl.DateTimeFormat('es-CO', {
+    timeZone: 'America/Bogota',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  }).format(new Date(value));
+  return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
 const PAGE_SIZE = 10;
@@ -86,9 +106,14 @@ export default function NewTournamentPage() {
   const [selectedKey, setSelectedKey] = useState('');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [name, setName] = useState('');
-  const [inscription, setInscription] = useState('16000');
+  const [inscriptionUsd, setInscriptionUsd] = useState(
+    String(inscriptionAmount()),
+  );
+  const [inscriptionCopValue, setInscriptionCopValue] = useState(
+    String(inscriptionCop()),
+  );
+  const [prizePlaces, setPrizePlaces] = useState<2 | 3>(3);
   const [championshipPage, setChampionshipPage] = useState(1);
-  const [matchPage, setMatchPage] = useState(1);
 
   useEffect(() => {
     const user = getCurrentUser();
@@ -147,8 +172,7 @@ export default function NewTournamentPage() {
     );
     if (!visible) {
       const first = visibleChampionships[0];
-      setSelectedKey(`${first.leagueId}:${first.season}`);
-      setMatchPage(1);
+          setSelectedKey(`${first.leagueId}:${first.season}`);
     }
   }, [visibleChampionships, selectedKey]);
 
@@ -183,29 +207,22 @@ export default function NewTournamentPage() {
           roundName: round.roundName,
           roundSize: round.matches.length,
         })),
-    );
+    ).sort((a, b) => a.date.localeCompare(b.date));
   }, [selectedChampionship, query]);
 
-  const matchPageCount = Math.max(1, Math.ceil(listedMatches.length / PAGE_SIZE));
-  const matchPageSafe = Math.min(matchPage, matchPageCount);
-  const pagedMatches = listedMatches.slice(
-    (matchPageSafe - 1) * PAGE_SIZE,
-    matchPageSafe * PAGE_SIZE,
-  );
-  const pagedRounds = pagedMatches.reduce<
+  const dayGroups = listedMatches.reduce<
     Array<{
-      id: number;
-      roundName: string;
-      roundSize: number;
-      matches: typeof pagedMatches;
+      key: string;
+      title: string;
+      matches: typeof listedMatches;
     }>
   >((groups, match) => {
+    const key = bogotaDayKey(match.date);
     const current = groups[groups.length - 1];
-    if (!current || current.roundName !== match.roundName) {
+    if (!current || current.key !== key) {
       groups.push({
-        id: match.roundId,
-        roundName: match.roundName,
-        roundSize: match.roundSize,
+        key,
+        title: bogotaDayTitle(match.date),
         matches: [match],
       });
       return groups;
@@ -257,10 +274,24 @@ export default function NewTournamentPage() {
     try {
       setSaving(true);
       setError('');
+      const dollars = Number(inscriptionUsd.replace(',', '.'));
+      const pesos = Number(inscriptionCopValue.replace(/[^\d]/g, ''));
+      if (!Number.isFinite(dollars) || dollars <= 0) {
+        setError('Escribe el valor en dólares.');
+        setSaving(false);
+        return;
+      }
+      if (!Number.isInteger(pesos) || pesos < 1000) {
+        setError('Escribe el valor en pesos, un número entero desde 1.000.');
+        setSaving(false);
+        return;
+      }
       const tournament = await openTournament({
         name: name.trim() || 'Polla Total Gol',
-        inscription: Number(inscription),
-        currency: 'COP',
+        inscription: dollars,
+        inscriptionCop: pesos,
+        currency: 'USD',
+        prizePlaces,
         matchIds: selectedIds,
       });
       router.push(`/admin/tournaments/${tournament.id}`);
@@ -276,9 +307,7 @@ export default function NewTournamentPage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-950 py-10 text-white">
-      <Container>
-        <div className="mx-auto max-w-6xl">
+    <div>
           <button
             type="button"
             onClick={() => router.push('/admin/tournaments')}
@@ -294,10 +323,11 @@ export default function NewTournamentPage() {
               </p>
               <h1 className="mt-2 text-4xl font-black">Armar Polla</h1>
               <p className="mt-3 max-w-2xl text-slate-400">
-                Primera división, amistosos de selecciones mayores y
-                eliminatorias de mayores, con partidos que todavía no
-                empiezan, de aquí al domingo. Todavía no está en la base. Al
-                abrir la inscripción se guardan los partidos que elijas.
+                Primera división, Champions, Europa League, Euro, Libertadores,
+                Sudamericana y las otras copas importantes, más amistosos y
+                eliminatorias de mayores. El calendario va de hoy al domingo
+                siguiente, día por día. Al abrir la inscripción se guardan los
+                partidos que elijas.
               </p>
             </div>
             <div
@@ -326,7 +356,7 @@ export default function NewTournamentPage() {
             </p>
           ) : championships.length === 0 ? (
             <div className="rounded-2xl border border-white/10 bg-white/5 p-10 text-center text-slate-400">
-              No hay partidos de primera división, amistosos ni eliminatorias de mayores pendientes hasta el domingo.
+              No hay partidos de primera división, Champions, Euro ni otras copas importantes entre hoy y el domingo siguiente.
             </div>
           ) : (
             <div className="grid gap-6 lg:grid-cols-[300px_1fr]">
@@ -348,10 +378,7 @@ export default function NewTournamentPage() {
                       <button
                         key={key}
                         type="button"
-                        onClick={() => {
-                          setSelectedKey(key);
-                          setMatchPage(1);
-                        }}
+                        onClick={() => setSelectedKey(key)}
                         className={`w-full rounded-xl px-4 py-3 text-left ${
                           active ? 'bg-red-600' : 'bg-slate-950/70 hover:bg-white/10'
                         }`}
@@ -377,37 +404,33 @@ export default function NewTournamentPage() {
               </aside>
 
               <section className="space-y-5">
-                {pagedRounds.map((round, index) => (
+                {dayGroups.map((day) => (
                   <article
-                    key={`${round.roundName}-${index}`}
+                    key={day.key}
                     className="overflow-hidden rounded-2xl border border-white/10 bg-white/5"
                   >
                     <div className="flex flex-col gap-3 border-b border-white/10 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                       <div>
-                        <h2 className="text-xl font-black">{roundNameEs(round.roundName)}</h2>
+                        <h2 className="text-xl font-black">{day.title}</h2>
                         <p className="text-sm text-slate-400">
-                          {round.roundSize}{' '}
-                          {round.roundSize === 1 ? 'partido' : 'partidos'}
+                          {day.matches.length}{' '}
+                          {day.matches.length === 1 ? 'partido' : 'partidos'}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() =>
                           useRound(
-                            (selectedChampionship?.rounds.find(
-                              (item) => item.roundName === round.roundName,
-                            )?.matches ?? round.matches)
-                              .filter(canSelect)
-                              .map((match) => match.id),
+                            day.matches.filter(canSelect).map((match) => match.id),
                           )
                         }
                         className="rounded-xl border border-white/15 px-4 py-2 text-sm font-bold hover:bg-white/10"
                       >
-                        Usar esta jornada
+                        Usar este día
                       </button>
                     </div>
                     <div className="divide-y divide-white/5">
-                      {round.matches.map((match) => {
+                      {day.matches.map((match) => {
                         const selected = selectedIds.includes(match.id);
                         const playable = canSelect(match);
                         const disabled = !playable;
@@ -440,6 +463,8 @@ export default function NewTournamentPage() {
                               </span>
                               <span className="mt-1 block text-sm text-slate-400">
                                 {formatKickoff(match.date)}
+                                {' · '}
+                                {roundNameEs(match.roundName)}
                                 {playable ? '' : ' · Ya empezó'}
                               </span>
                             </span>
@@ -449,12 +474,6 @@ export default function NewTournamentPage() {
                     </div>
                   </article>
                 ))}
-
-                <Pager
-                  page={matchPageSafe}
-                  total={listedMatches.length}
-                  onPage={setMatchPage}
-                />
 
                 <div className="rounded-2xl border border-white/10 bg-slate-950 p-5">
                   <h2 className="text-lg font-black">Abrir inscripción</h2>
@@ -469,19 +488,46 @@ export default function NewTournamentPage() {
                       />
                     </label>
                     <label className="block">
-                      <span className="text-xs font-semibold uppercase text-slate-400">Inscripción COP</span>
+                      <span className="text-xs font-semibold uppercase text-slate-400">Inscripción en pesos</span>
                       <input
-                        value={inscription}
-                        onChange={(event) => setInscription(event.target.value)}
+                        value={inscriptionCopValue}
+                        onChange={(event) => setInscriptionCopValue(event.target.value)}
                         inputMode="numeric"
                         className="mt-2 w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 outline-none focus:border-red-500"
                       />
+                      <span className="mt-2 block text-xs text-slate-400">Se muestra cuando el jugador entra desde Colombia.</span>
+                    </label>
+                    <label className="block">
+                      <span className="text-xs font-semibold uppercase text-slate-400">Inscripción en dólares</span>
+                      <input
+                        value={inscriptionUsd}
+                        onChange={(event) => setInscriptionUsd(event.target.value)}
+                        inputMode="decimal"
+                        className="mt-2 w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 outline-none focus:border-red-500"
+                      />
+                      <span className="mt-2 block text-xs text-slate-400">Se muestra cuando el jugador entra desde Estados Unidos.</span>
                     </label>
                   </div>
-                  <div className="mt-4 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-slate-300">
-                    <p className="font-bold text-white">Premio según inscritos</p>
-                    <p className="mt-1">
-                      Se reparte el 67,81% de las inscripciones pagadas: 70% al primer lugar, 20% al segundo y 10% al tercero.
+                  <div className="mt-4">
+                    <p className="text-xs font-semibold uppercase text-slate-400">Ganadores</p>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPrizePlaces(2)}
+                        className={`rounded-xl px-4 py-3 text-sm font-bold ${prizePlaces === 2 ? "bg-white text-slate-950" : "border border-white/20 text-white"}`}
+                      >
+                        2 ganadores
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrizePlaces(3)}
+                        className={`rounded-xl px-4 py-3 text-sm font-bold ${prizePlaces === 3 ? "bg-white text-slate-950" : "border border-white/20 text-white"}`}
+                      >
+                        3 ganadores
+                      </button>
+                    </div>
+                    <p className="mt-2 text-sm text-slate-300">
+                      El premio se reparte entre los ganadores que elijas para esta jornada.
                     </p>
                   </div>
                   {selectedIds.length > 0 && (
@@ -509,8 +555,6 @@ export default function NewTournamentPage() {
               </section>
             </div>
           )}
-        </div>
-      </Container>
-    </main>
+    </div>
   );
 }

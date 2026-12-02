@@ -1,5 +1,14 @@
 import { canPublishWinners } from './prizes/prize-publication';
-import { calculatePrizeDistribution } from './prizes/prize-distribution';
+import {
+  calculatePrizeDistribution,
+  equalizeTiedShares,
+  scalePrizeDistribution,
+} from './prizes/prize-distribution';
+import { commercialInscriptionCop, inscriptionCopForJornada, pesoPrizeTotals, pesoShareFor, pesosFromStoredUsd, prizePlacesForJornada, withPrizePesos } from './prizes/prize-pesos';
+import {
+  inscriptionIsValid,
+  isLedgerAmount,
+} from './inscription-amount';
 import {
   BadRequestException,
   Injectable,
@@ -12,8 +21,10 @@ import { FootballApiService } from "../football-api/football-api.service";
 import {
   isAvailableKickoff,
   isBoardFixture,
+  isMajorCompetition,
   isSeniorNationalTeamLeague,
 } from "../football-api/first-division";
+import { closeAtFromKickoffs } from "./prediction-window";
 
 import { CreateTournamentDto } from "./dto/create-tournament.dto";
 
@@ -242,11 +253,17 @@ export class TournamentsService {
       typeof input.description === 'string' && input.description.trim()
         ? input.description.trim()
         : null;
-    const inscription = Number(input.inscription);
-    const currency = input.currency === 'USD' ? 'USD' : 'COP';
+    const inscription = Number(input.inscriptionUsd ?? input.inscription);
+    const inscriptionCop = input.inscriptionCop === undefined || input.inscriptionCop === null || input.inscriptionCop === ''
+      ? null
+      : Number(input.inscriptionCop);
+    const currency = inscriptionCop === null && input.currency !== 'USD'
+      ? 'COP'
+      : 'USD';
     const matchIds = Array.isArray(input.matchIds)
       ? [...new Set(input.matchIds.map((id) => Number(id)))]
       : [];
+    const prizePlaces = Number(input.prizePlaces);
 
     if (name.length < 3 || name.length > 120) {
       throw new BadRequestException(
@@ -256,11 +273,26 @@ export class TournamentsService {
 
     if (
       !Number.isFinite(inscription) ||
-      inscription < 0
+      inscription <= 0 ||
+      inscription > 10000 ||
+      Math.abs(inscription * 100 - Math.round(inscription * 100)) > 1e-6
     ) {
       throw new BadRequestException(
-        'Revisa el valor de la inscripción.',
+        'Revisa el valor en dólares. Usa un monto mayor que cero y hasta dos decimales.',
       );
+    }
+
+    if (
+      inscriptionCop !== null &&
+      (!Number.isInteger(inscriptionCop) || inscriptionCop < 1000 || inscriptionCop > 50000000)
+    ) {
+      throw new BadRequestException(
+        'Revisa el valor en pesos. Usa un número entero desde 1.000.',
+      );
+    }
+
+    if (prizePlaces !== 2 && prizePlaces !== 3) {
+      throw new BadRequestException('Indica si la jornada tiene 2 o 3 ganadores.');
     }
 
     if (
@@ -302,7 +334,7 @@ export class TournamentsService {
       )
     ) {
       throw new BadRequestException(
-        'Solo puedes armar la polla con partidos de primera división, amistosos de selecciones o eliminatorias de mayores.',
+        'Solo puedes armar la polla con primera división, Champions, Euro, otras copas importantes, amistosos o eliminatorias de mayores.',
       );
     }
 
@@ -319,11 +351,11 @@ export class TournamentsService {
 
     const earliest = Math.min(...kickoffs);
     const latest = Math.max(...kickoffs);
-    const registrationEndsAt = earliest - 60 * 60 * 1000;
+    const registrationEndsAt = earliest - 10 * 60 * 1000;
 
     if (registrationEndsAt <= now + 60 * 1000) {
       throw new BadRequestException(
-        'El primer partido queda demasiado cerca. Elige partidos que empiecen al menos dentro de una hora para abrir la inscripción.',
+        'El primer partido queda demasiado cerca. Debe empezar al menos 11 minutos después para abrir la inscripción.',
       );
     }
 
@@ -357,8 +389,10 @@ export class TournamentsService {
           leagueId,
           season,
           inscription,
+          inscriptionCop,
           currency,
           prize: 0,
+          prizePlaces,
           maxPlayers: 0,
           registrationStartsAt: new Date(now),
           registrationEndsAt: new Date(registrationEndsAt),
@@ -405,6 +439,11 @@ export class TournamentsService {
         registrationStartsAt: true,
         registrationEndsAt: true,
         endsAt: true,
+        tournamentMatches: {
+          select: {
+            match: { select: { date: true } },
+          },
+        },
       },
     });
 
@@ -421,10 +460,15 @@ export class TournamentsService {
       }),
     ]);
 
+    const window = predictionWindow(
+      tournament.tournamentMatches.map((row) => row.match.date),
+      tournament.registrationEndsAt,
+      tournament.startsAt,
+    );
     const registrationOpen =
       now >= tournament.registrationStartsAt &&
-      now < tournament.registrationEndsAt &&
-      now < tournament.startsAt;
+      now < window.registrationEndsAt &&
+      now < window.startsAt;
 
     return {
       tournamentId: tournament.id,
@@ -432,8 +476,8 @@ export class TournamentsService {
       registered,
       predictions,
       registrationStartsAt: tournament.registrationStartsAt,
-      registrationEndsAt: tournament.registrationEndsAt,
-      startsAt: tournament.startsAt,
+      registrationEndsAt: window.registrationEndsAt,
+      startsAt: window.startsAt,
       endsAt: tournament.endsAt,
       registrationOpen,
     };
@@ -558,7 +602,9 @@ export class TournamentsService {
       return null;
     }
 
-    const { prize, ...publicTournament } = tournament;
+    const { prize, ...publicTournament } = await this.withPredictionWindow(
+      tournament,
+    );
 
     const [participantsCount, predictionsCount] = await Promise.all([
       this.prisma.tournamentParticipant.count({
@@ -573,6 +619,7 @@ export class TournamentsService {
       ...publicTournament,
       participantsCount,
       predictionsCount,
+      ...(await this.commercialFields(tournament.id)),
     };
   }
 
@@ -623,9 +670,55 @@ export class TournamentsService {
         ],
       });
 
-    return participations.map(
-      (participation) => participation.tournament,
-    );
+    const commercial = await this.tournamentCommercial();
+    return participations.map((participation) => ({
+      ...participation.tournament,
+      ...this.commercialFrom(commercial, participation.tournament.id),
+    }));
+  }
+
+  async listJornadas() {
+    const tournaments = await this.prisma.tournament.findMany({
+      orderBy: [{ startsAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        name: true,
+        season: true,
+        startsAt: true,
+        endsAt: true,
+        active: true,
+        tournamentMatches: {
+          select: {
+            match: { select: { date: true } },
+          },
+        },
+      },
+    });
+
+    return tournaments
+      .map((tournament) => {
+        const kickoffs = tournament.tournamentMatches
+          .map((row) => row.match.date.getTime())
+          .filter((time) => Number.isFinite(time));
+        const firstMatchAt = kickoffs.length
+          ? new Date(Math.min(...kickoffs))
+          : tournament.startsAt;
+
+        return {
+          id: tournament.id,
+          name: tournament.name,
+          season: tournament.season,
+          startsAt: tournament.startsAt,
+          endsAt: tournament.endsAt,
+          active: tournament.active,
+          firstMatchAt,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.firstMatchAt.getTime() - a.firstMatchAt.getTime() ||
+          b.id - a.id,
+      );
   }
 
   async getCurrentForUser(userId: number) {
@@ -653,7 +746,14 @@ export class TournamentsService {
       ],
     });
 
-    return participation?.tournament ?? null;
+    if (!participation) {
+      return null;
+    }
+
+    return {
+      ...(await this.withPredictionWindow(participation.tournament)),
+      ...(await this.commercialFields(participation.tournament.id)),
+    };
   }
 
   // ============================================================
@@ -684,7 +784,8 @@ export class TournamentsService {
       throw new BadRequestException("La inscripción todavía no está abierta.");
     }
 
-    if (now > tournament.registrationEndsAt) {
+    const window = await this.predictionWindowFor(tournament.id);
+    if (now >= window.registrationEndsAt || now >= window.startsAt) {
       throw new BadRequestException("El período de inscripción ya terminó.");
     }
 
@@ -761,10 +862,12 @@ export class TournamentsService {
       },
     });
 
+    const window = await this.predictionWindowFor(tournament.id);
     const registrationOpen =
       tournament.active &&
       now >= tournament.registrationStartsAt &&
-      now <= tournament.registrationEndsAt;
+      now < window.registrationEndsAt &&
+      now < window.startsAt;
 
 
     const predictionsCount = await this.prisma.pollEntry.count({
@@ -776,13 +879,14 @@ export class TournamentsService {
       active: tournament.active,
       registrationOpen,
       registrationStartsAt: tournament.registrationStartsAt,
-      registrationEndsAt: tournament.registrationEndsAt,
-      startsAt: tournament.startsAt,
+      registrationEndsAt: window.registrationEndsAt,
+      startsAt: window.startsAt,
       endsAt: tournament.endsAt,
-      predictionsCloseAt: tournament.predictionsCloseAt,
+      predictionsCloseAt: window.predictionsCloseAt,
       predictionsSubmittedAt:
         participant?.predictionsSubmittedAt ?? null,
       inscription: tournament.inscription,
+      ...(await this.commercialFields(tournament.id)),
       prize: tournament.prize,
       maxPlayers: tournament.maxPlayers,
       participantsCount: tournament.participants.length,
@@ -822,6 +926,7 @@ export class TournamentsService {
             status: true,
             amount: true,
             reference: true,
+            appliedPesos: true,
           },
         },
       },
@@ -931,25 +1036,48 @@ export class TournamentsService {
       throw new NotFoundException("La Polla no existe.");
     }
 
-    const entries = await this.prisma.pollEntry.findMany({
-      where: {
-        tournamentId,
-        paid: true,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
+    const [entries, board] = await Promise.all([
+      this.prisma.pollEntry.findMany({
+        where: {
+          tournamentId,
+          paid: true,
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+            },
+          },
+          predictions: {
+            where: { tournamentId },
+            select: {
+              matchId: true,
+              homeScore: true,
+              awayScore: true,
+              points: true,
+            },
           },
         },
-        predictions: {
-          where: { tournamentId },
-          select: { points: true },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.tournamentMatch.findMany({
+        where: { tournamentId },
+        orderBy: { position: 'asc' },
+        select: {
+          matchId: true,
+          match: {
+            select: {
+              finished: true,
+              homeScore: true,
+              awayScore: true,
+              homeTeam: { select: { name: true, logo: true } },
+              awayTeam: { select: { name: true, logo: true } },
+            },
+          },
         },
-      },
-      orderBy: { id: 'asc' },
-    });
+      }),
+    ]);
 
     const slipsByUser = new Map<number, number>();
 
@@ -961,6 +1089,9 @@ export class TournamentsService {
         (sum, prediction) => sum + prediction.points,
         0,
       );
+      const picksByMatch = new Map(
+        entry.predictions.map((prediction) => [prediction.matchId, prediction]),
+      );
 
       return {
         id: entry.id,
@@ -969,6 +1100,32 @@ export class TournamentsService {
         slipNumber,
         name: entry.user.name,
         points,
+        picks: board.map((row) => {
+          const prediction = picksByMatch.get(row.matchId);
+
+          const result =
+            row.match.finished &&
+            row.match.homeScore != null &&
+            row.match.awayScore != null
+              ? predictionSign(row.match.homeScore, row.match.awayScore)
+              : null;
+
+          return {
+            matchId: row.matchId,
+            homeTeam: row.match.homeTeam.name,
+            awayTeam: row.match.awayTeam.name,
+            homeLogo: row.match.homeTeam.logo,
+            awayLogo: row.match.awayTeam.logo,
+            score: result
+              ? `${row.match.homeScore}-${row.match.awayScore}`
+              : null,
+            result,
+            selection: prediction
+              ? predictionSign(prediction.homeScore, prediction.awayScore)
+              : null,
+            points: prediction?.points ?? 0,
+          };
+        }),
       };
     });
 
@@ -999,6 +1156,17 @@ export class TournamentsService {
         entryId: number;
         name: string;
         points: number;
+        picks: Array<{
+          matchId: number;
+          homeTeam: string;
+          awayTeam: string;
+          homeLogo: string | null;
+          awayLogo: string | null;
+          score: string | null;
+          result: 'HOME' | 'DRAW' | 'AWAY' | null;
+          selection: 'HOME' | 'DRAW' | 'AWAY' | null;
+          points: number;
+        }>;
       }>>((rows, entry) => {
         const previous = rows[rows.length - 1];
 
@@ -1016,6 +1184,7 @@ export class TournamentsService {
           entryId: entry.entryId,
           name: entry.name,
           points: entry.points,
+          picks: entry.picks,
         });
         return rows;
       }, []);
@@ -1026,7 +1195,7 @@ export class TournamentsService {
   // ============================================================
 
   async findAll() {
-    return this.prisma.tournament.findMany({
+    const tournaments = await this.prisma.tournament.findMany({
       include: {
         league: true,
         participants: {
@@ -1045,6 +1214,11 @@ export class TournamentsService {
         startsAt: "asc",
       },
     });
+    const commercial = await this.tournamentCommercial();
+    return tournaments.map((tournament) => ({
+      ...tournament,
+      ...this.commercialFrom(commercial, tournament.id),
+    }));
   }
 
   // ============================================================
@@ -1076,7 +1250,10 @@ export class TournamentsService {
       throw new NotFoundException("Torneo no encontrado");
     }
 
-    return tournament;
+    return {
+      ...tournament,
+      ...(await this.commercialFields(tournament.id)),
+    };
   }
 
   // ============================================================
@@ -1279,6 +1456,20 @@ export class TournamentsService {
       );
     }
 
+    const earliestKickoff = Math.min(
+      ...matches.map((match) => match.date.getTime()),
+    );
+    const latestKickoff = Math.max(
+      ...matches.map((match) => match.date.getTime()),
+    );
+    const selectionCloseAt = new Date(earliestKickoff - 10 * 60 * 1000);
+
+    if (selectionCloseAt.getTime() <= now.getTime() + 60 * 1000) {
+      throw new BadRequestException(
+        "El primer partido queda demasiado cerca. Debe empezar al menos 11 minutos después para abrir la inscripción.",
+      );
+    }
+
     await this.prisma.$transaction(async (tx) => {
       // El mismo bloqueo debe respetarse en cualquier futuro flujo que cambie la selección.
       await tx.$queryRaw`SELECT id FROM "Tournament" WHERE id = ${tournamentId} FOR UPDATE`;
@@ -1332,6 +1523,16 @@ export class TournamentsService {
           matchId,
           position: index + 1,
         })),
+      });
+
+      await tx.tournament.update({
+        where: { id: tournamentId },
+        data: {
+          registrationEndsAt: selectionCloseAt,
+          predictionsCloseAt: selectionCloseAt,
+          startsAt: new Date(selectionCloseAt.getTime() + 60 * 1000),
+          endsAt: new Date(latestKickoff + 6 * 60 * 60 * 1000),
+        },
       });
     });
 
@@ -1470,6 +1671,8 @@ export class TournamentsService {
       orderBy: { closedAt: 'desc' },
       select: {
         closedAt: true,
+        currency: true,
+        paidPlayers: true,
         winners: true,
         tournament: {
           select: {
@@ -1489,10 +1692,13 @@ export class TournamentsService {
       position: number;
       points: number;
       amountCOP: number;
+      prizePesos: number | null;
+      balancePesos: number | null;
       provisional: boolean;
       entryId: number | null;
       paid: boolean;
       paidAt: Date | null;
+      balanceCOP: number;
     }> = [];
 
     const payouts = await this.prisma.prizePayout.findMany({
@@ -1516,6 +1722,8 @@ export class TournamentsService {
         (entryId === null && payout.entryId === null && payout.amountCOP === amountCOP)
       ),
     ) ?? null;
+
+    const commercial = await this.tournamentCommercial();
 
     for (const closure of closures) {
       if (!Array.isArray(closure.winners)) continue;
@@ -1544,8 +1752,7 @@ export class TournamentsService {
         if (
           !Number.isSafeInteger(position) ||
           !Number.isSafeInteger(winner.points) ||
-          !Number.isSafeInteger(winner.amountCOP) ||
-          (winner.amountCOP ?? 0) < 0
+          !isLedgerAmount(winner.amountCOP ?? -1)
         ) {
           continue;
         }
@@ -1557,6 +1764,33 @@ export class TournamentsService {
           winner.amountCOP as number,
         );
 
+        const storedWinners = Array.isArray(closure.winners)
+          ? closure.winners as Array<{
+              userId?: number;
+              entryId?: number | null;
+              position?: number;
+              rank?: number;
+            }>
+          : [];
+        const meta = commercial.get(closure.tournament.id);
+        const places = meta?.places ?? 3;
+        const inscriptionCop = meta?.inscriptionCop ?? commercialInscriptionCop();
+        const prizePesos = closure.currency === 'USD'
+          ? pesoShareFor(
+              { userId, entryId, position: position as number },
+              storedWinners.map((item) => ({
+                userId: item.userId ?? 0,
+                entryId: item.entryId,
+                position: item.position ?? item.rank,
+              })),
+              closure.paidPlayers,
+              places,
+              inscriptionCop,
+            )
+          : winner.amountCOP as number;
+        const amount = winner.amountCOP as number;
+        const balanceCOP = payout !== null ? 0 : amount;
+
         history.push({
           tournamentId: closure.tournament.id,
           tournamentName: closure.tournament.name,
@@ -1564,11 +1798,16 @@ export class TournamentsService {
           closedAt: closure.closedAt,
           position: position as number,
           points: winner.points as number,
-          amountCOP: winner.amountCOP as number,
+          amountCOP: amount,
+          prizePesos,
+          balancePesos: prizePesos === null || amount <= 0
+            ? prizePesos
+            : Math.round(prizePesos * balanceCOP / amount),
           provisional: false,
           entryId,
           paid: payout !== null,
           paidAt: payout?.paidAt ?? null,
+          balanceCOP,
         });
       }
     }
@@ -1614,6 +1853,10 @@ export class TournamentsService {
           position?: number;
           points?: number;
           amountCOP?: number;
+          balanceCOP?: number;
+          prizePesos?: number;
+          paid?: boolean;
+          paidAt?: Date | string | null;
         };
 
         const position = winner.position;
@@ -1627,14 +1870,20 @@ export class TournamentsService {
           typeof amountCOP !== "number" ||
           !Number.isSafeInteger(position) ||
           !Number.isSafeInteger(points) ||
-          !Number.isSafeInteger(amountCOP) ||
-          amountCOP < 0
+          !isLedgerAmount(amountCOP)
         ) {
           continue;
         }
 
         const entryId = typeof winner.entryId === 'number' ? winner.entryId : null;
-        const payout = findPayout(tournament.id, entryId, amountCOP);
+        const balanceCOP = typeof winner.balanceCOP === 'number'
+          ? winner.balanceCOP
+          : amountCOP;
+        const paidAt = winner.paidAt ? new Date(winner.paidAt) : null;
+        const prizePesos = typeof winner.prizePesos === 'number' ? winner.prizePesos : null;
+        const balancePesos = prizePesos === null || amountCOP <= 0
+          ? prizePesos
+          : Math.round(prizePesos * balanceCOP / amountCOP);
 
         history.push({
           tournamentId: tournament.id,
@@ -1644,10 +1893,13 @@ export class TournamentsService {
           position,
           points,
           amountCOP,
+          prizePesos,
+          balancePesos,
           provisional: true,
           entryId,
-          paid: payout !== null,
-          paidAt: payout?.paidAt ?? null,
+          paid: balanceCOP <= 0,
+          paidAt,
+          balanceCOP,
         });
       }
     }
@@ -1656,7 +1908,7 @@ export class TournamentsService {
       currency: 'COP' as const,
       balanceKind: 'winnings' as const,
       balanceCOP: history.reduce(
-        (sum, prize) => sum + (prize.paid ? 0 : prize.amountCOP),
+        (sum, prize) => sum + prize.balanceCOP,
         0,
       ),
       history,
@@ -1672,6 +1924,7 @@ export class TournamentsService {
       position: number;
       points: number;
       amountCOP: number;
+      prizePesos: number | null;
       provisional: boolean;
       concept: 'ganancia';
     }> = [];
@@ -1681,16 +1934,18 @@ export class TournamentsService {
       select: {
         closedAt: true,
         profitCOP: true,
+        currency: true,
+        paidPlayers: true,
         tournament: {
           select: { id: true, name: true, season: true },
         },
       },
     });
+    const commercial = await this.tournamentCommercial();
 
     for (const closure of closures) {
       if (
-        !Number.isSafeInteger(closure.profitCOP) ||
-        closure.profitCOP < 0
+        !isLedgerAmount(closure.profitCOP)
       ) {
         continue;
       }
@@ -1703,6 +1958,13 @@ export class TournamentsService {
         position: 0,
         points: 0,
         amountCOP: closure.profitCOP,
+        prizePesos: closure.currency === 'USD'
+          ? pesoPrizeTotals(
+              closure.paidPlayers,
+              commercial.get(closure.tournament.id)?.places ?? 3,
+              commercial.get(closure.tournament.id)?.inscriptionCop ?? commercialInscriptionCop(),
+            ).profit
+          : closure.profitCOP,
         provisional: false,
         concept: 'ganancia',
       });
@@ -1724,7 +1986,7 @@ export class TournamentsService {
         const calculated = await this.getPrizes(tournament.id, 'admin');
         const profitCOP = calculated.profitCOP;
 
-        if (typeof profitCOP !== 'number' || !Number.isSafeInteger(profitCOP) || profitCOP < 0) {
+        if (typeof profitCOP !== 'number' || !isLedgerAmount(profitCOP)) {
           continue;
         }
 
@@ -1736,6 +1998,9 @@ export class TournamentsService {
           position: 0,
           points: 0,
           amountCOP: profitCOP,
+          prizePesos: calculated.currency === 'USD' && calculated.collected
+            ? calculated.collected.profit
+            : profitCOP,
           provisional: true,
           concept: 'ganancia',
         });
@@ -1752,10 +2017,132 @@ export class TournamentsService {
     };
   }
 
+  async deductPlayerPrizes(adminId: number, userId: number, pesos: number) {
+    if (!Number.isSafeInteger(pesos) || pesos <= 0) {
+      throw new BadRequestException('Escribe cuánto deseas descontar, un valor mayor que cero.');
+    }
+
+    const prizes = await this.getMyPrizes(userId);
+    if (prizes.balanceKind !== 'winnings') {
+      throw new BadRequestException('Ese saldo no se puede descontar.');
+    }
+
+    const payable = prizes.history
+      .filter((item) =>
+        typeof item.entryId === 'number' &&
+        item.entryId > 0 &&
+        item.balanceCOP > 0 &&
+        typeof item.balancePesos === 'number' &&
+        item.balancePesos > 0,
+      )
+      .sort((left, right) => {
+        const leftTime = left.closedAt ? new Date(left.closedAt).getTime() : Number.MAX_SAFE_INTEGER;
+        const rightTime = right.closedAt ? new Date(right.closedAt).getTime() : Number.MAX_SAFE_INTEGER;
+        if (leftTime !== rightTime) return leftTime - rightTime;
+        return left.tournamentId - right.tournamentId;
+      });
+    const available = payable.reduce((sum, item) => sum + (item.balancePesos ?? 0), 0);
+    if (payable.length === 0 || available <= 0) {
+      throw new BadRequestException('Este jugador no tiene saldo para descontar.');
+    }
+    if (pesos > available) {
+      throw new BadRequestException('El valor no puede superar el saldo.');
+    }
+
+    let remaining = pesos;
+    let deducted = 0;
+    for (const item of payable) {
+      if (remaining <= 0) break;
+      const slicePesos = item.balancePesos ?? 0;
+      const take = Math.min(remaining, slicePesos);
+      const usd = take >= slicePesos
+        ? item.balanceCOP
+        : Math.min(
+            item.balanceCOP,
+            Math.max(0.01, Math.round((item.balanceCOP * take / slicePesos) * 100) / 100),
+          );
+      await this.markWinnerPaid(item.tournamentId, item.entryId as number, adminId, usd);
+      remaining -= take;
+      deducted += 1;
+    }
+
+    return { deducted, pesos };
+  }
+
+  async prizeBalancePesos(userId: number) {
+    const prizes = await this.getMyPrizes(userId);
+    if (prizes.balanceKind !== 'winnings') return 0;
+    return prizes.history.reduce((sum, item) => sum + (item.balancePesos ?? 0), 0);
+  }
+
+  // Si el saldo en pesos cubre la inscripción, se descuenta solo ese valor.
+  // Si no alcanza, se descuenta todo el saldo y el resto queda por consignar.
+  async planInscriptionCover(userId: number, tournamentId: number) {
+    const commercial = await this.tournamentCommercial();
+    const inscriptionPesos = commercial.get(tournamentId)?.inscriptionCop ?? 0;
+    if (!Number.isSafeInteger(inscriptionPesos) || inscriptionPesos <= 0) {
+      throw new BadRequestException('Esa polla no tiene valor de inscripción.');
+    }
+
+    const prizes = await this.getMyPrizes(userId);
+    if (prizes.balanceKind !== 'winnings') {
+      throw new BadRequestException('Ese saldo no se puede descontar.');
+    }
+
+    const payable = prizes.history
+      .filter((item) =>
+        typeof item.entryId === 'number' &&
+        item.entryId > 0 &&
+        item.balanceCOP > 0 &&
+        typeof item.balancePesos === 'number' &&
+        item.balancePesos > 0,
+      )
+      .sort((left, right) => {
+        const leftTime = left.closedAt ? new Date(left.closedAt).getTime() : Number.MAX_SAFE_INTEGER;
+        const rightTime = right.closedAt ? new Date(right.closedAt).getTime() : Number.MAX_SAFE_INTEGER;
+        if (leftTime !== rightTime) return leftTime - rightTime;
+        return left.tournamentId - right.tournamentId;
+      });
+    const available = payable.reduce((sum, item) => sum + (item.balancePesos ?? 0), 0);
+    if (available <= 0) {
+      throw new BadRequestException('Este jugador no tiene saldo para descontar.');
+    }
+
+    const fullyCovered = available >= inscriptionPesos;
+    const target = fullyCovered ? inscriptionPesos : available;
+    let remaining = target;
+    const payouts: { tournamentId: number; entryId: number; usd: number }[] = [];
+    for (const item of payable) {
+      if (remaining <= 0) break;
+      const slicePesos = item.balancePesos ?? 0;
+      const take = Math.min(remaining, slicePesos);
+      const usd = take >= slicePesos
+        ? item.balanceCOP
+        : Math.min(
+            item.balanceCOP,
+            Math.max(0.01, Math.round((item.balanceCOP * take / slicePesos) * 100) / 100),
+          );
+      payouts.push({
+        tournamentId: item.tournamentId,
+        entryId: item.entryId as number,
+        usd,
+      });
+      remaining -= take;
+    }
+
+    return {
+      payouts,
+      appliedPesos: target,
+      inscriptionPesos,
+      fullyCovered,
+    };
+  }
+
   async markWinnerPaid(
     tournamentId: number,
     entryId: number,
     adminId: number,
+    requestedAmount?: number,
   ) {
     if (
       !Number.isSafeInteger(tournamentId) ||
@@ -1790,25 +2177,47 @@ export class TournamentsService {
       typeof userId !== 'number' ||
       typeof amountCOP !== 'number' ||
       !Number.isSafeInteger(userId) ||
-      !Number.isSafeInteger(amountCOP) ||
-      amountCOP < 0
+      !isLedgerAmount(amountCOP)
     ) {
       throw new BadRequestException(
         'Ese pronóstico no tiene un premio para pagar.',
       );
     }
 
-    const existing = await this.prisma.prizePayout.findFirst({
+    const previous = await this.prisma.prizePayout.findMany({
       where: { tournamentId, entryId },
+      select: { amountCOP: true },
     });
+    const prizeCents = Math.round(amountCOP * 100);
+    const paidCents = previous.reduce(
+      (sum, payout) => sum + Math.round(payout.amountCOP * 100),
+      0,
+    );
+    const balanceCents = prizeCents - paidCents;
 
-    if (existing) {
+    if (balanceCents <= 0) {
       return {
         paid: true,
         alreadyPaid: true,
         entryId,
-        amountCOP: existing.amountCOP,
+        amountCOP: paidCents / 100,
+        balanceCOP: 0,
       };
+    }
+
+    const paymentCents = requestedAmount === undefined
+      ? balanceCents
+      : Math.round(requestedAmount * 100);
+
+    if (
+      !Number.isSafeInteger(paymentCents) ||
+      paymentCents <= 0 ||
+      paymentCents > balanceCents ||
+      (requestedAmount !== undefined && !isLedgerAmount(requestedAmount))
+    ) {
+      throw new BadRequestException(
+        'El valor a pagar debe ser mayor que cero y no puede superar el saldo.',
+      );
     }
 
     const saved = await this.prisma.prizePayout.create({
@@ -1816,10 +2225,11 @@ export class TournamentsService {
         tournamentId,
         entryId,
         userId,
-        amountCOP,
+        amountCOP: paymentCents / 100,
         adminId,
       },
     });
+    const remainingCents = balanceCents - paymentCents;
 
     const tournament = await this.prisma.tournament.findUnique({
       where: { id: tournamentId },
@@ -1835,15 +2245,17 @@ export class TournamentsService {
         tournamentName: tournament?.name ?? 'Polla',
         position: typeof winner.position === 'number' ? winner.position : null,
         amountCOP: saved.amountCOP,
+        balanceCOP: remainingCents / 100,
         paidAt: saved.paidAt,
       });
     }
 
     return {
-      paid: true,
+      paid: remainingCents === 0,
       alreadyPaid: false,
       entryId: saved.entryId,
       amountCOP: saved.amountCOP,
+      balanceCOP: remainingCents / 100,
       paidAt: saved.paidAt,
     };
   }
@@ -1854,7 +2266,7 @@ export class TournamentsService {
   ) {
     if (!Array.isArray(winners)) return winners;
 
-    const payouts = await this.prisma.prizePayout.findMany({
+      const payouts = await this.prisma.prizePayout.findMany({
       where: { tournamentId },
       select: { entryId: true, userId: true, amountCOP: true, paidAt: true },
     });
@@ -1869,20 +2281,31 @@ export class TournamentsService {
         userId?: number;
         amountCOP?: number;
       };
-      const payout = payouts.find((itemPayout) =>
+      const matched = payouts.filter((itemPayout) =>
         (typeof winner.entryId === 'number' && itemPayout.entryId === winner.entryId) ||
         (
           winner.entryId == null &&
           itemPayout.entryId == null &&
-          itemPayout.userId === winner.userId &&
-          itemPayout.amountCOP === winner.amountCOP
+          itemPayout.userId === winner.userId
         ),
       );
+      const prizeCents = Math.round((winner.amountCOP ?? 0) * 100);
+      const paidCents = matched.reduce(
+        (sum, itemPayout) => sum + Math.round(itemPayout.amountCOP * 100),
+        0,
+      );
+      const balanceCents = Math.max(0, prizeCents - paidCents);
+      const latest = matched.reduce<Date | null>((latestPaid, itemPayout) => {
+        if (!latestPaid || itemPayout.paidAt > latestPaid) return itemPayout.paidAt;
+        return latestPaid;
+      }, null);
 
       return {
         ...winner,
-        paid: Boolean(payout),
-        paidAt: payout?.paidAt ?? null,
+        paidAmountCOP: paidCents / 100,
+        balanceCOP: balanceCents / 100,
+        paid: prizeCents > 0 && balanceCents === 0,
+        paidAt: latest,
       };
     });
   }
@@ -1928,10 +2351,126 @@ export class TournamentsService {
     });
   }
 
+  async prizeBalances(userIds: number[]) {
+    const ids = [...new Set(userIds.filter((id) => Number.isSafeInteger(id) && id > 0))];
+    const balances = new Map(ids.map((id) => [id, { pesos: 0, usd: 0 }]));
+    const add = (userId: number, pesos: number | null, usd: number) => {
+      const current = balances.get(userId);
+      if (!current) return;
+      current.pesos += pesos ?? 0;
+      current.usd += usd;
+    };
+
+    const closures = await this.prisma.tournamentPrizeClosure.findMany({
+      select: {
+        currency: true,
+        paidPlayers: true,
+        winners: true,
+        tournament: { select: { id: true } },
+      },
+    });
+    const payouts = await this.prisma.prizePayout.findMany({
+      where: { userId: { in: ids } },
+      select: { userId: true, tournamentId: true, entryId: true, amountCOP: true },
+    });
+    const commercial = await this.tournamentCommercial();
+
+    for (const closure of closures) {
+      if (!Array.isArray(closure.winners)) continue;
+      const meta = commercial.get(closure.tournament.id);
+      const placeCount = meta?.places ?? 3;
+      const inscriptionCop = meta?.inscriptionCop ?? commercialInscriptionCop();
+      const stored = closure.winners as Array<{
+        userId?: number;
+        entryId?: number | null;
+        position?: number;
+        rank?: number;
+        amountCOP?: number;
+      }>;
+
+      for (const winner of stored) {
+        if (!winner || typeof winner.userId !== 'number' || !balances.has(winner.userId)) continue;
+        const position = winner.position ?? winner.rank;
+        const amount = winner.amountCOP;
+        if (!Number.isSafeInteger(position) || !isLedgerAmount(amount ?? -1)) continue;
+        const entryId = typeof winner.entryId === 'number' ? winner.entryId : null;
+        const paid = payouts.some((payout) =>
+          payout.userId === winner.userId &&
+          payout.tournamentId === closure.tournament.id &&
+          (
+            (entryId !== null && payout.entryId === entryId) ||
+            (entryId === null && payout.entryId === null && payout.amountCOP === amount)
+          ),
+        );
+        const balanceUsd = paid ? 0 : amount as number;
+        const prizePesos = closure.currency === 'USD'
+          ? pesoShareFor(
+              { userId: winner.userId, entryId, position: position as number },
+              stored.map((item) => ({
+                userId: item.userId ?? 0,
+                entryId: item.entryId,
+                position: item.position ?? item.rank,
+              })),
+              closure.paidPlayers,
+              placeCount,
+              inscriptionCop,
+            )
+          : amount as number;
+        const balancePesos = prizePesos === null || (amount as number) <= 0
+          ? prizePesos
+          : Math.round(prizePesos * balanceUsd / (amount as number));
+        add(winner.userId, balancePesos, balanceUsd);
+      }
+    }
+
+    const closedIds = closures.map((closure) => closure.tournament.id);
+    const openTournaments = await this.prisma.tournament.findMany({
+      where: {
+        active: true,
+        registrationEndsAt: { lte: new Date() },
+        prizeClosure: { is: null },
+        ...(closedIds.length > 0 ? { id: { notIn: closedIds } } : {}),
+      },
+      select: { id: true },
+    });
+
+    for (const tournament of openTournaments) {
+      try {
+        const calculated = await this.getPrizes(tournament.id, 'admin');
+        if (!Array.isArray(calculated.winners)) continue;
+        for (const item of calculated.winners) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const winner = item as {
+            userId?: number;
+            amountCOP?: number;
+            prizePesos?: number;
+            balanceCOP?: number;
+          };
+          if (typeof winner.userId !== 'number' || typeof winner.amountCOP !== 'number') continue;
+          const balanceUsd = typeof winner.balanceCOP === 'number'
+            ? winner.balanceCOP
+            : winner.amountCOP;
+          const prizePesos = typeof winner.prizePesos === 'number' ? winner.prizePesos : null;
+          const balancePesos = prizePesos === null || winner.amountCOP <= 0
+            ? prizePesos
+            : Math.round(prizePesos * balanceUsd / winner.amountCOP);
+          add(winner.userId, balancePesos, balanceUsd);
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    return balances;
+  }
+
   async getPrizes(
     tournamentId: number,
     audience: 'public' | 'admin' = 'public',
   ) {
+    const meta = (await this.tournamentCommercial()).get(tournamentId);
+    const places = meta?.places ?? 3;
+    const inscriptionPesos = meta?.inscriptionCop ?? commercialInscriptionCop();
     const closure = await this.prisma.tournamentPrizeClosure.findUnique({
       where: { tournamentId },
     });
@@ -1947,6 +2486,8 @@ export class TournamentsService {
         finalized: true,
         closedAt: closure.closedAt,
         currency: closure.currency,
+        prizePlaces: places,
+        inscriptionPesos,
         registeredPaidPlayers: closure.paidPlayers,
         revenueCOP: closure.revenueCOP,
         prizePoolCOP: closure.prizePoolCOP,
@@ -1958,9 +2499,15 @@ export class TournamentsService {
         },
         winners: audience === 'admin'
           ? await this.attachWinnerPhones(
-              await this.annotateWinnerPayouts(tournamentId, closure.winners),
+              await this.annotateWinnerPayouts(
+                tournamentId,
+                this.prizesInPesos(closure.currency, closure.paidPlayers, closure.winners, places, inscriptionPesos),
+              ),
             )
-          : closure.winners,
+          : this.prizesInPesos(closure.currency, closure.paidPlayers, closure.winners, places, inscriptionPesos),
+        collected: closure.currency === 'USD'
+          ? pesoPrizeTotals(closure.paidPlayers, places, inscriptionPesos)
+          : null,
         allocatedCOP: closure.allocatedCOP,
         undistributedCOP: closure.undistributedCOP,
       };
@@ -1980,9 +2527,9 @@ export class TournamentsService {
       throw new NotFoundException('La Polla no existe.');
     }
 
-    if (tournament.currency !== 'COP') {
+    if (tournament.currency !== 'COP' && tournament.currency !== 'USD') {
       throw new BadRequestException(
-        'Este torneo debe utilizar pesos colombianos.',
+        'La moneda de la Polla no es válida.',
       );
     }
 
@@ -1992,7 +2539,9 @@ export class TournamentsService {
         tournamentId,
         published: false,
         winnersPublished: false,
-        currency: 'COP',
+        currency: tournament.currency,
+        prizePlaces: places,
+        inscriptionPesos,
         prizes: null,
         winners: null,
         message: 'Premios pendientes de publicación.',
@@ -2002,7 +2551,7 @@ export class TournamentsService {
     const payments = await this.prisma.payment.findMany({
       where: {
         tournamentId,
-        currency: 'COP',
+        currency: tournament.currency,
         status: 'APPROVED',
       },
       select: {
@@ -2020,8 +2569,7 @@ export class TournamentsService {
 
       if (
         paidKeys.has(slipKey) ||
-        !Number.isSafeInteger(payment.amount) ||
-        payment.amount <= 0
+        !inscriptionIsValid(payment.amount, tournament.currency)
       ) {
         throw new BadRequestException(
           'Los pagos aprobados contienen inconsistencias.',
@@ -2032,7 +2580,7 @@ export class TournamentsService {
       revenueCOP += payment.amount;
     }
 
-    if (!Number.isSafeInteger(revenueCOP)) {
+    if (!isLedgerAmount(revenueCOP)) {
       throw new BadRequestException(
         'La recaudación supera el importe permitido.',
       );
@@ -2100,19 +2648,36 @@ export class TournamentsService {
         ? matchesReady && paymentsReady
         : winnersReady;
 
-    const distribution = calculatePrizeDistribution(
-      revenueCOP,
-      showEachWinner
-        ? eligible.map(({ userId, entryId, points }) => ({
-            userId,
-            ...(entryId != null ? { entryId } : {}),
-            points,
-          }))
-        : [],
+    const prizeUnits =
+      tournament.currency === 'USD' && !Number.isSafeInteger(revenueCOP)
+        ? 100
+        : 1;
+    const distribution = scalePrizeDistribution(
+      calculatePrizeDistribution(
+        Math.round(revenueCOP * prizeUnits),
+        showEachWinner
+          ? eligible.map(({ userId, entryId, points }) => ({
+              userId,
+              ...(entryId != null ? { entryId } : {}),
+              points,
+            }))
+          : [],
+        places,
+      ),
+      prizeUnits,
     );
 
-    const winners = showEachWinner
-      ? distribution.winners.map((winner) => ({
+    const sharedWinners =
+      tournament.currency === 'USD'
+        ? equalizeTiedShares(distribution.winners)
+        : distribution.winners;
+    const allocatedCents = sharedWinners.reduce(
+      (sum, winner) => sum + Math.round(winner.amountCOP * 100),
+      0,
+    );
+
+    const namedWinners = showEachWinner
+      ? sharedWinners.map((winner) => ({
           ...winner,
           name:
             eligible.find((player) =>
@@ -2122,6 +2687,13 @@ export class TournamentsService {
             )?.name ?? '',
         }))
       : null;
+    const winners = this.prizesInPesos(
+      tournament.currency,
+      eligible.length,
+      namedWinners,
+      places,
+      inscriptionPesos,
+    );
 
     return {
       tournamentId,
@@ -2130,7 +2702,9 @@ export class TournamentsService {
       resultsReady: matchesReady,
       paymentsReady,
       tournamentEnded,
-      currency: 'COP',
+      currency: tournament.currency,
+      prizePlaces: places,
+      inscriptionPesos,
       registeredPaidPlayers: eligible.length,
       revenueCOP: distribution.revenueCOP,
       prizePoolCOP: distribution.prizePoolCOP,
@@ -2145,20 +2719,153 @@ export class TournamentsService {
             await this.annotateWinnerPayouts(tournamentId, winners),
           )
         : winners,
+      collected: tournament.currency === 'USD'
+        ? pesoPrizeTotals(eligible.length, places, inscriptionPesos)
+        : null,
       allocatedCOP: winnersReady
-        ? distribution.allocatedCOP
+        ? allocatedCents / 100
         : null,
       undistributedCOP: winnersReady
         ? distribution.undistributedCOP
         : null,
     };
   }
+
+  async withdrawalPesos(amountUsd: number) {
+    const count = (await this.tournamentCommercial()).size;
+    const inscriptionCop = count >= 4
+      ? commercialInscriptionCop()
+      : inscriptionCopForJornada(1);
+    return pesosFromStoredUsd(amountUsd, inscriptionCop);
+  }
+
+  private commercialFrom(
+    commercial: Awaited<ReturnType<TournamentsService['tournamentCommercial']>>,
+    tournamentId: number,
+  ) {
+    const meta = commercial.get(tournamentId);
+    const prizePlaces: 2 | 3 = meta?.places ?? 3;
+    return {
+      jornada: meta?.jornada ?? 1,
+      prizePlaces,
+      inscriptionPesos: meta?.inscriptionCop ?? commercialInscriptionCop(),
+    };
+  }
+
+  private async commercialFields(tournamentId: number) {
+    return this.commercialFrom(await this.tournamentCommercial(), tournamentId);
+  }
+
+  private async tournamentCommercial() {
+    if (typeof this.prisma.tournament.findMany !== 'function') {
+      return new Map<number, { jornada: number; places: 2 | 3; inscriptionCop: number }>();
+    }
+    const rows = await this.prisma.tournament.findMany({
+      orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, inscriptionCop: true, prizePlaces: true },
+    });
+    if (!Array.isArray(rows)) {
+      return new Map<number, { jornada: number; places: 2 | 3; inscriptionCop: number }>();
+    }
+    return new Map(rows.map((row, index) => {
+      const jornada = index + 1;
+      const storedCop = row.inscriptionCop;
+      const storedPlaces = row.prizePlaces;
+      return [row.id, {
+        jornada,
+        places: storedPlaces === 2 || storedPlaces === 3
+          ? storedPlaces
+          : prizePlacesForJornada(jornada),
+        inscriptionCop: typeof storedCop === 'number' && storedCop > 0
+          ? storedCop
+          : inscriptionCopForJornada(jornada),
+      }] as const;
+    }));
+  }
+
+  private prizesInPesos(
+    currency: string,
+    paidPlayers: number,
+    winners: unknown,
+    places: 2 | 3 = 3,
+    inscriptionCop = commercialInscriptionCop(),
+  ) {
+    if (currency !== 'USD' || !Array.isArray(winners)) return winners;
+
+    const shares = winners.filter((item): item is {
+      userId: number;
+      entryId?: number | null;
+      position?: number;
+    } =>
+      item !== null &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      typeof (item as { userId?: number }).userId === 'number',
+    );
+
+    const priced = withPrizePesos(paidPlayers, shares, places, inscriptionCop);
+    const pesosByKey = new Map(
+      priced.map((winner) => [
+        `${winner.entryId ?? ''}:${winner.userId}:${winner.position ?? ''}`,
+        winner.prizePesos,
+      ]),
+    );
+
+    return winners.map((item) => {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+      const winner = item as {
+        userId?: number;
+        entryId?: number | null;
+        position?: number;
+      };
+      const prizePesos = pesosByKey.get(
+        `${winner.entryId ?? ''}:${winner.userId}:${winner.position ?? ''}`,
+      );
+      return prizePesos === undefined ? item : { ...winner, ...item, prizePesos };
+    });
+  }
+
+  private async predictionWindowFor(tournamentId: number) {
+    const tournament = await this.prisma.tournament.findUnique({
+      where: { id: tournamentId },
+      select: {
+        registrationEndsAt: true,
+        startsAt: true,
+        tournamentMatches: {
+          select: {
+            match: { select: { date: true } },
+          },
+        },
+      },
+    });
+
+    return predictionWindow(
+      tournament?.tournamentMatches.map((row) => row.match.date) ?? [],
+      tournament?.registrationEndsAt ?? new Date(0),
+      tournament?.startsAt ?? new Date(0),
+    );
+  }
+
+  private async withPredictionWindow<T extends {
+    id: number;
+    registrationEndsAt: Date;
+    startsAt: Date;
+  }>(tournament: T) {
+    const window = await this.predictionWindowFor(tournament.id);
+    return {
+      ...tournament,
+      registrationEndsAt: window.registrationEndsAt,
+      predictionsCloseAt: window.predictionsCloseAt,
+      startsAt: window.startsAt,
+    };
+  }
 }
 
 function nationalTeamRank(leagueId: number) {
-  if (leagueId === 10) return 0;
-  if (isSeniorNationalTeamLeague(leagueId)) return 1;
-  return 2;
+  if (isMajorCompetition(leagueId)) return 0;
+  if (leagueId === 10) return 1;
+  if (isSeniorNationalTeamLeague(leagueId)) return 2;
+  return 3;
 }
 
 function bogotaWeek(now: Date) {
@@ -2185,10 +2892,13 @@ function bogotaWeek(now: Date) {
   const day = index[weekday] ?? 1;
   const daysFromMonday = day === 0 ? 6 : day - 1;
   const [year, month, date] = ymd.split('-').map(Number);
-  const monday = new Date(Date.UTC(year, month - 1, date - daysFromMonday));
-  const sunday = new Date(Date.UTC(year, month - 1, date - daysFromMonday + 6));
-  const from = monday.toISOString().slice(0, 10);
-  const to = sunday.toISOString().slice(0, 10);
+  const mondayUtc = Date.UTC(year, month - 1, date - daysFromMonday);
+  // El domingo la semana en curso ya casi terminó. El calendario sigue
+  // desde hoy hasta el domingo siguiente, para incluir lunes a domingo.
+  const fromOffset = day === 0 ? daysFromMonday : 0;
+  const toOffset = day === 0 ? daysFromMonday + 7 : 6;
+  const from = new Date(mondayUtc + fromOffset * 86400000).toISOString().slice(0, 10);
+  const to = new Date(mondayUtc + toOffset * 86400000).toISOString().slice(0, 10);
 
   return {
     from,
@@ -2196,6 +2906,33 @@ function bogotaWeek(now: Date) {
     start: new Date(`${from}T05:00:00.000Z`),
     end: new Date(Date.parse(`${to}T05:00:00.000Z`) + 24 * 60 * 60 * 1000),
   };
+}
+
+function predictionWindow(
+  kickoffs: Date[],
+  registrationEndsAt: Date,
+  startsAt: Date,
+) {
+  const closeAt = closeAtFromKickoffs(kickoffs);
+  if (!closeAt) {
+    return {
+      registrationEndsAt,
+      startsAt,
+      predictionsCloseAt: null as Date | null,
+    };
+  }
+
+  return {
+    registrationEndsAt: closeAt,
+    startsAt: new Date(closeAt.getTime() + 60 * 1000),
+    predictionsCloseAt: closeAt,
+  };
+}
+
+function predictionSign(homeScore: number, awayScore: number) {
+  if (homeScore > awayScore) return 'HOME' as const;
+  if (homeScore < awayScore) return 'AWAY' as const;
+  return 'DRAW' as const;
 }
 
 function visiblePredictionsWhere(tournamentId: number) {

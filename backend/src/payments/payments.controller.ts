@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -13,6 +14,7 @@ import {
 import type { Response } from 'express';
 
 import { PaymentsService } from './payments.service';
+import { WalletService } from '../wallet/wallet.service';
 import { IncomingTransfersService } from './incoming-transfers.service';
 import { GmailMailboxService } from './gmail-mailbox.service';
 
@@ -31,6 +33,7 @@ export class PaymentsController {
     private readonly paymentsService: PaymentsService,
     private readonly incoming: IncomingTransfersService,
     private readonly mailbox: GmailMailboxService,
+    private readonly wallet: WalletService,
   ) {}
 
   /**
@@ -150,6 +153,40 @@ export class PaymentsController {
     return this.paymentsService.findByTournament(
       Number(tournamentId),
     );
+  }
+
+  @Post('verify')
+  @UseGuards(JwtAuthGuard)
+  async verifyMine(
+    @CurrentUser() user: { id: number },
+    @Body() body: { paymentIds?: number[] },
+  ) {
+    const paymentIds = Array.isArray(body?.paymentIds) ? body.paymentIds : [];
+    await this.mailbox.syncForVerification();
+    return this.paymentsService.statusesForUser(user.id, paymentIds);
+  }
+
+  @Post('wallet-topups/:id/verify')
+  @UseGuards(JwtAuthGuard)
+  async verifyWalletTopUp(
+    @Param('id') id: string,
+    @CurrentUser() user: { id: number },
+  ) {
+    await this.mailbox.syncForVerification();
+    return this.wallet.verifyTopUp(user.id, Number(id));
+  }
+
+  @Post('onepay/webhook')
+  onepayWebhook(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Body() body: unknown,
+  ) {
+    return this.wallet.applyOnepayWebhook(headers, body);
+  }
+
+  @Post('wise/webhook')
+  wiseWebhook(@Query('token') token: string | undefined, @Body() body: unknown) {
+    return this.wallet.applyWiseWebhook(token ?? '', body);
   }
 
   /**

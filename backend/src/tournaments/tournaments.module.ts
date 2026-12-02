@@ -26,5 +26,6 @@ import { FootballApiModule } from '../football-api/football-api.module';
     PrizeClosureService,
     TournamentParticipantsService,
   ],
+  exports: [TournamentsService],
 })
 export class TournamentsModule {}

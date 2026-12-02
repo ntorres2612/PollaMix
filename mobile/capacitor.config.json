@@ -1,0 +1,9 @@
+{
+  "appId": "tech.totalgol.app",
+  "appName": "Total Gol",
+  "webDir": "www",
+  "server": {
+    "url": "https://totalgol.tech",
+    "cleartext": false
+  }
+}

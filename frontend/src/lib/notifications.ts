@@ -5,6 +5,7 @@ export interface AppNotification {
   kind: string;
   title: string;
   body: string;
+  tournamentId?: number | null;
   readAt: string | null;
   createdAt: string;
 }

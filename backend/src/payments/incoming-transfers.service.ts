@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PaymentsService } from './payments.service';
+import { WalletService } from '../wallet/wallet.service';
 import {
   amountFits,
   decideNotice,
@@ -16,6 +17,7 @@ import {
   noticeDomains,
   parsePaymentNotice,
   readTestAmount,
+  remainderCop,
 } from './payment-notice';
 
 export type BankMail = {
@@ -33,12 +35,20 @@ export class IncomingTransfersService {
     private readonly prisma: PrismaService,
     private readonly payments: PaymentsService,
     private readonly notifications: NotificationsService,
+    private readonly wallet: WalletService,
   ) {}
 
   async record(mail: BankMail) {
     if (!mail.externalId || mail.externalId.length > 200) return;
 
     const parsed = parsePaymentNotice(mail.subject, mail.body);
+    if (
+      parsed.walletCode &&
+      process.env.WALLET_SELF_SERVICE === 'true'
+    ) {
+      await this.recordWalletTopUp(mail, parsed);
+      return;
+    }
     const allowlisted = domainAllowed(mail.fromDomain, noticeDomains());
     const worthReading =
       parsed.looksLikeCredit &&
@@ -61,16 +71,19 @@ export class IncomingTransfersService {
       : false;
 
     const testAmount = readTestAmount();
+    const knownCops = await this.inscriptionCops();
     const payment = parsed.paymentCode
       ? await this.prisma.payment.findUnique({
           where: { id: parsed.paymentCode },
           select: {
             id: true,
             amount: true,
+            currency: true,
             status: true,
             entryId: true,
             userId: true,
             tournamentId: true,
+            appliedPesos: true,
           },
         })
       : await this.paymentBySender(
@@ -80,6 +93,7 @@ export class IncomingTransfersService {
         );
 
     const identified = !parsed.paymentCode && Boolean(payment);
+    const expectedCop = await this.inscriptionCopFor(payment?.tournamentId);
     let decision = decideNotice({
       looksLikeCredit: parsed.looksLikeCredit,
       amountCOP: parsed.amountCOP,
@@ -96,13 +110,19 @@ export class IncomingTransfersService {
       amountMatches: Boolean(
         payment &&
           parsed.amountCOP !== null &&
-          amountFits(parsed.amountCOP, Number(payment.amount), testAmount),
+          amountFits(
+            parsed.amountCOP,
+            Number(payment.amount),
+            testAmount,
+            expectedCop,
+            remainderCop(expectedCop, payment.appliedPesos),
+          ),
       ),
       hasEntry: Boolean(payment?.entryId),
       identified,
       expectedAmount:
         parsed.amountCOP !== null &&
-        isExpectedAmount(parsed.amountCOP, testAmount),
+        isExpectedAmount(parsed.amountCOP, testAmount, expectedCop ?? knownCops),
     });
 
     const created = await this.remember(
@@ -142,6 +162,7 @@ export class IncomingTransfersService {
         tournamentId: payment.tournamentId,
         entryId: payment.entryId,
         amountCOP: parsed.amountCOP ?? 0,
+        currency: payment.currency === 'USD' ? 'USD' : 'COP',
       });
       return;
     }
@@ -154,8 +175,27 @@ export class IncomingTransfersService {
         decision.status === 'DUPLICADO'
           ? 'Ese pago ya estaba registrado'
           : 'Entró un aviso de pago para revisar',
-      body: `Llegó un aviso por ${pesos(parsed.amountCOP ?? 0)}.${code} ${decision.reason}`,
+      body: `Llegó un aviso por ${formatNoticeAmount(parsed.amountCOP ?? 0, payment?.currency)}.${code} ${decision.reason}`,
     });
+  }
+
+  private async inscriptionCops() {
+    const rows = await this.prisma.tournament.findMany({
+      where: { inscriptionCop: { not: null } },
+      select: { inscriptionCop: true },
+    });
+    return rows
+      .map((row) => row.inscriptionCop)
+      .filter((value): value is number => typeof value === 'number' && value >= 1000);
+  }
+
+  private async inscriptionCopFor(tournamentId?: number | null) {
+    if (!tournamentId) return null;
+    const tournament = await this.prisma.tournament.findUnique({
+      where: { id: tournamentId },
+      select: { inscriptionCop: true },
+    });
+    return tournament?.inscriptionCop ?? null;
   }
 
   private async paymentBySender(
@@ -171,17 +211,26 @@ export class IncomingTransfersService {
       select: {
         id: true,
         amount: true,
+        currency: true,
         status: true,
         entryId: true,
         userId: true,
         tournamentId: true,
+        appliedPesos: true,
         user: { select: { name: true } },
+        tournament: { select: { inscriptionCop: true } },
       },
     });
 
     const named = pending.filter(
       (item) =>
-        amountFits(amountCOP, Number(item.amount), testAmount) &&
+        amountFits(
+          amountCOP,
+          Number(item.amount),
+          testAmount,
+          item.tournament.inscriptionCop,
+          remainderCop(item.tournament.inscriptionCop, item.appliedPesos),
+        ) &&
         namesMatch(payerName, item.user.name),
     );
     if (named.length === 0) return null;
@@ -190,10 +239,12 @@ export class IncomingTransfersService {
     return {
       id: named[0].id,
       amount: named[0].amount,
+      currency: named[0].currency,
       status: named[0].status,
       entryId: named[0].entryId,
       userId: named[0].userId,
       tournamentId: named[0].tournamentId,
+      appliedPesos: named[0].appliedPesos,
     };
   }
 
@@ -238,6 +289,7 @@ export class IncomingTransfersService {
 
     const payment = await this.prisma.payment.findUnique({
       where: { id: paymentId },
+      include: { tournament: { select: { inscriptionCop: true } } },
     });
     if (!payment) {
       throw new NotFoundException('El pago no existe.');
@@ -245,7 +297,13 @@ export class IncomingTransfersService {
     if (payment.status !== 'PENDING' || !payment.entryId) {
       throw new BadRequestException('Ese pago no está pendiente de aprobación.');
     }
-    if (!amountFits(incoming.amountCOP, Number(payment.amount), readTestAmount())) {
+    if (!amountFits(
+      incoming.amountCOP,
+      Number(payment.amount),
+      readTestAmount(),
+      payment.tournament.inscriptionCop,
+      remainderCop(payment.tournament.inscriptionCop, payment.appliedPesos),
+    )) {
       throw new BadRequestException('El valor del abono no coincide con la inscripción.');
     }
 
@@ -269,9 +327,57 @@ export class IncomingTransfersService {
         tournamentId: payment.tournamentId,
         entryId: payment.entryId,
         amountCOP: incoming.amountCOP,
+        currency: payment.currency === 'USD' ? 'USD' : 'COP',
       });
     }
     return { assigned: true };
+  }
+
+  private async recordWalletTopUp(
+    mail: BankMail,
+    parsed: ReturnType<typeof parsePaymentNotice>,
+  ) {
+    if (
+      !parsed.looksLikeCredit ||
+      parsed.amountCOP === null ||
+      parsed.walletCode === null
+    ) {
+      await this.remember(mail, parsed.amountCOP ?? 0, 'OMITIDO', null);
+      return;
+    }
+
+    const allowlisted = domainAllowed(mail.fromDomain, noticeDomains());
+    const referenceAlreadyUsed = parsed.bankReference
+      ? Boolean(
+          await this.prisma.incomingTransfer.findUnique({
+            where: { bankReference: parsed.bankReference },
+            select: { id: true },
+          }),
+        )
+      : false;
+    const result = await this.wallet.applyBankNotice({
+      topUpId: parsed.walletCode,
+      incomingAmount: parsed.amountCOP,
+      allowlisted,
+      authenticated: mail.authenticated,
+      referenceAlreadyUsed,
+    });
+    const created = await this.remember(
+      mail,
+      parsed.amountCOP,
+      result.status,
+      referenceAlreadyUsed ? null : parsed.bankReference,
+      parsed.payerName,
+      parsed.concept,
+    );
+    if (!created || result.status === 'ASIGNADO') return;
+
+    await this.notifications.notifyIncoming({
+      incomingId: created.id,
+      kind: `PAYMENT_${result.status}`,
+      title: 'Entró un aviso de recarga para revisar',
+      body: `Llegó un aviso por ${formatNoticeAmount(parsed.amountCOP, 'COP')} con el código WR${parsed.walletCode}. ${result.reason}`,
+    });
   }
 
   private async remember(
@@ -309,10 +415,12 @@ export class IncomingTransfersService {
   }
 }
 
-function pesos(amount: number) {
-  return new Intl.NumberFormat('es-CO', {
+function formatNoticeAmount(amount: number, currency?: string | null) {
+  const dollars = currency === 'USD' || !Number.isInteger(amount);
+  return new Intl.NumberFormat(dollars ? 'en-US' : 'es-CO', {
     style: 'currency',
-    currency: 'COP',
-    maximumFractionDigits: 0,
+    currency: dollars ? 'USD' : 'COP',
+    minimumFractionDigits: dollars ? 2 : 0,
+    maximumFractionDigits: dollars ? 2 : 0,
   }).format(amount);
 }

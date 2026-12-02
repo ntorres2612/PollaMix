@@ -139,9 +139,13 @@ export default function PrizeNotices() {
     setToasts((current) => current.filter((item) => item.id !== notice.id));
     const destination = notice.kind === "SLIP_PAID"
       ? "/pronosticos"
-      : notice.kind.startsWith("PAYMENT_")
-        ? "/admin/pagos"
-        : "/premios";
+      : notice.kind === "WALLET_WITHDRAWAL" || notice.kind === "WALLET_RECHARGE_REVIEW" || notice.kind === "WALLET_STAKE"
+        ? "/premios"
+      : notice.kind === "PAYMENT_REVIEW" && notice.tournamentId
+        ? `/admin/tournaments/${notice.tournamentId}/participants`
+        : notice.kind.startsWith("PAYMENT_")
+          ? "/admin/pagos"
+          : "/premios";
     router.push(destination);
   }
 

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { closeAtFromKickoffs } from '../tournaments/prediction-window';
 
 import { CreatePredictionDto } from './dto/create-prediction.dto';
 import { UpdatePredictionDto } from './dto/update-prediction.dto';
@@ -142,16 +143,6 @@ export class PredictionsService {
 
         const now = new Date();
 
-        if (
-          !tournament.predictionsCloseAt ||
-          now >= tournament.predictionsCloseAt ||
-          now >= tournament.endsAt
-        ) {
-          throw new BadRequestException(
-            'El plazo para enviar pronósticos está cerrado.',
-          );
-        }
-
         const tournamentMatches =
           await tx.tournamentMatch.findMany({
             where: { tournamentId },
@@ -165,6 +156,20 @@ export class PredictionsService {
               },
             },
           });
+
+        const closeAt = closeAtFromKickoffs(
+          tournamentMatches.map((item) => item.match.date),
+        );
+
+        if (
+          !closeAt ||
+          now >= closeAt ||
+          now >= tournament.endsAt
+        ) {
+          throw new BadRequestException(
+            'El plazo para enviar pronósticos está cerrado. Cierra 10 minutos antes del primer partido.',
+          );
+        }
 
         if (
           tournamentMatches.length !== matchIds.length ||

@@ -23,6 +23,7 @@ export type ParsedPaymentNotice = {
   concept: string | null;
   bankReference: string | null;
   paymentCode: number | null;
+  walletCode: number | null;
   ambiguousCode: boolean;
 };
 
@@ -93,7 +94,8 @@ export function parsePaymentNotice(subject: string, body: string): ParsedPayment
   };
 }
 
-export const INSCRIPTION_COP = 16000;
+export const INSCRIPTION_COP = 20000;
+const PREVIOUS_INSCRIPTION_COP = 16000;
 
 export function readTestAmount(
   raw = process.env.PAYMENT_TEST_AMOUNT,
@@ -103,22 +105,72 @@ export function readTestAmount(
   if (nodeEnv === 'production' && !allowInProduction) return null;
   if (!raw?.trim()) return null;
   const value = Number(raw.trim());
-  if (!Number.isInteger(value) || value <= 0 || value >= INSCRIPTION_COP) {
+  if (!Number.isFinite(value) || value <= 0 || value >= PREVIOUS_INSCRIPTION_COP) {
     return null;
   }
-  return value;
+  const cents = Math.round(value * 100);
+  if (Math.abs(value * 100 - cents) > 1e-6) return null;
+  return Number.isInteger(value) ? value : cents / 100;
 }
 
-export function isExpectedAmount(amount: number, testAmount: number | null) {
-  return amount === INSCRIPTION_COP || amount === testAmount;
+export function isExpectedAmount(
+  amount: number,
+  testAmount: number | null,
+  expectedCop?: number | number[] | null,
+) {
+  const listed = Array.isArray(expectedCop) ? expectedCop : [expectedCop];
+  return (
+    amount === INSCRIPTION_COP ||
+    amount === PREVIOUS_INSCRIPTION_COP ||
+    listed.some((value) => typeof value === 'number' && value >= 1000 && amount === value) ||
+    amount === testAmount
+  );
+}
+
+function sameMoney(left: number, right: number) {
+  return Math.round(left * 100) === Math.round(right * 100);
+}
+
+export function remainderCop(
+  inscriptionCop: number | null | undefined,
+  appliedPesos: number | null | undefined,
+) {
+  const full = typeof inscriptionCop === 'number' && inscriptionCop >= 1000
+    ? inscriptionCop
+    : INSCRIPTION_COP;
+  if (
+    typeof appliedPesos !== 'number' ||
+    !Number.isInteger(appliedPesos) ||
+    appliedPesos <= 0 ||
+    appliedPesos >= full
+  ) {
+    return null;
+  }
+  return full - appliedPesos;
 }
 
 export function amountFits(
   incoming: number,
   paymentAmount: number,
   testAmount: number | null,
+  expectedCop?: number | null,
+  dueCop?: number | null,
 ) {
-  return incoming === Math.round(paymentAmount) || incoming === testAmount;
+  if (typeof dueCop === 'number' && Number.isInteger(dueCop) && dueCop >= 1) {
+    return incoming === dueCop;
+  }
+  const customCop = typeof expectedCop === 'number' && expectedCop >= 1000
+    ? expectedCop
+    : null;
+  const knownCop = incoming === INSCRIPTION_COP
+    || incoming === PREVIOUS_INSCRIPTION_COP
+    || (customCop !== null && incoming === customCop);
+  const ceiling = Math.max(INSCRIPTION_COP, customCop ?? 0);
+  return (
+    sameMoney(incoming, paymentAmount) ||
+    (testAmount !== null && sameMoney(incoming, testAmount)) ||
+    (knownCop && paymentAmount > 0 && paymentAmount < ceiling)
+  );
 }
 
 export function namesMatch(payer: string, user: string) {
@@ -320,7 +372,7 @@ function visibleText(raw: string) {
 function chooseAmount(text: string): number | null {
   const found: Array<{ value: number; index: number }> = [];
   const pattern =
-    /(?:\$|cop)\s*([0-9]{1,3}(?:[.\s][0-9]{3})+(?:,[0-9]{2})?|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]{4,9}(?:,[0-9]{2})?)/gi;
+    /(?:\$|cop)\s*([0-9]{1,3}(?:[.\s][0-9]{3})+(?:,[0-9]{2})?|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]{1,3}[.,][0-9]{2}|[0-9]{4,9}(?:,[0-9]{2})?)/gi;
 
   for (const match of text.matchAll(pattern)) {
     const value = parseCop(match[1]);
@@ -343,7 +395,7 @@ function chooseAmount(text: string): number | null {
 
   // Nequi escribe "Recibiste 500 de ..." sin el signo de pesos.
   const received = text.match(
-    /recibiste\s+(?:\$|cop)?\s*([0-9]{1,3}(?:[.\s][0-9]{3})+(?:,[0-9]{2})?|[0-9]{1,9}(?:,[0-9]{2})?)/i,
+    /recibiste\s+(?:\$|cop)?\s*([0-9]{1,3}(?:[.\s][0-9]{3})+(?:,[0-9]{2})?|[0-9]{1,3}[.,][0-9]{2}|[0-9]{1,9}(?:,[0-9]{2})?)/i,
   );
   return received ? parseCop(received[1]) : null;
 }
@@ -354,15 +406,17 @@ function parseCop(token: string): number | null {
     value = value.replace(/\./g, '').replace(',', '.');
   } else if (/^\d{1,3}(,\d{3})+(\.\d{2})?$/.test(value)) {
     value = value.replace(/,/g, '');
-  } else if (/^\d+(,\d{2})$/.test(value)) {
+  } else if (/^\d+(,\d{2})$/.test(value) || /^\d{1,3}\.\d{2}$/.test(value)) {
     value = value.replace(',', '.');
   }
 
   const amount = Number(value);
-  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 500_000_000) {
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 500_000_000) {
     return null;
   }
-  return amount;
+  const cents = Math.round(amount * 100);
+  if (Math.abs(amount * 100 - cents) > 1e-6) return null;
+  return Number.isSafeInteger(amount) ? amount : cents / 100;
 }
 
 function readPayer(text: string): string | null {
@@ -406,8 +460,15 @@ function readPaymentCode(text: string) {
     ),
   ].filter((code) => Number.isSafeInteger(code) && code > 0);
 
+  const walletCodes = [
+    ...new Set(
+      [...text.matchAll(/\bWR\s*0*(\d{1,8})\b/gi)].map((match) => Number(match[1])),
+    ),
+  ].filter((code) => Number.isSafeInteger(code) && code > 0);
+
   return {
-    paymentCode: codes.length === 1 ? codes[0] : null,
-    ambiguousCode: codes.length > 1,
+    paymentCode: codes.length === 1 && walletCodes.length === 0 ? codes[0] : null,
+    walletCode: walletCodes.length === 1 && codes.length === 0 ? walletCodes[0] : null,
+    ambiguousCode: codes.length + walletCodes.length > 1,
   };
 }

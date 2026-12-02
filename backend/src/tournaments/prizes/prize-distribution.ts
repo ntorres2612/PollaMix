@@ -25,9 +25,63 @@ export interface PrizeDistribution {
   winners: PrizeWinner[];
 }
 
+export function splitEqualShares(total: number, count: number): number[] {
+  const cents = Math.round(total * 100);
+  const base = Math.floor(cents / count);
+  const remainder = cents % count;
+  return Array.from(
+    { length: count },
+    (_, index) => (base + (index < remainder ? 1 : 0)) / 100,
+  );
+}
+
+export function equalizeTiedShares<T extends PrizeWinner>(winners: T[]): T[] {
+  const cursor = new Map<number, number>();
+  const shares = new Map<number, number[]>();
+
+  for (const position of new Set(winners.map((winner) => winner.position))) {
+    const group = winners.filter((winner) => winner.position === position);
+    const total = group.reduce((sum, winner) => sum + winner.amountCOP, 0);
+    shares.set(position, splitEqualShares(total, group.length));
+  }
+
+  return winners.map((winner) => {
+    const index = cursor.get(winner.position) ?? 0;
+    cursor.set(winner.position, index + 1);
+    return {
+      ...winner,
+      amountCOP: shares.get(winner.position)?.[index] ?? winner.amountCOP,
+    };
+  });
+}
+
+export function scalePrizeDistribution(
+  distribution: PrizeDistribution,
+  units: number,
+): PrizeDistribution {
+  if (units === 1) return distribution;
+  const money = (value: number) => value / units;
+  return {
+    ...distribution,
+    revenueCOP: money(distribution.revenueCOP),
+    prizePoolCOP: money(distribution.prizePoolCOP),
+    profitCOP: money(distribution.profitCOP),
+    firstCOP: money(distribution.firstCOP),
+    secondCOP: money(distribution.secondCOP),
+    thirdCOP: money(distribution.thirdCOP),
+    allocatedCOP: money(distribution.allocatedCOP),
+    undistributedCOP: money(distribution.undistributedCOP),
+    winners: distribution.winners.map((winner) => ({
+      ...winner,
+      amountCOP: money(winner.amountCOP),
+    })),
+  };
+}
+
 export function calculatePrizeDistribution(
   revenueCOP: number,
   candidates: PrizeCandidate[],
+  places: 2 | 3 = 3,
 ): PrizeDistribution {
   if (
     !Number.isSafeInteger(revenueCOP) ||
@@ -67,10 +121,12 @@ export function calculatePrizeDistribution(
   const profitCOP = revenueCOP - prizePoolCOP;
 
   const firstCOP = Math.round(prizePoolCOP * 0.70);
-  const secondCOP = Math.round(prizePoolCOP * 0.20);
-  const thirdCOP = prizePoolCOP - firstCOP - secondCOP;
+  const secondCOP = places === 2
+    ? prizePoolCOP - firstCOP
+    : Math.round(prizePoolCOP * 0.20);
+  const thirdCOP = places === 2 ? 0 : prizePoolCOP - firstCOP - secondCOP;
 
-  const amounts = [firstCOP, secondCOP, thirdCOP];
+  const amounts = places === 2 ? [firstCOP, secondCOP] : [firstCOP, secondCOP, thirdCOP];
 
   const scores = [
     ...new Set(candidates.map((p) => p.points)),
@@ -80,7 +136,7 @@ export function calculatePrizeDistribution(
 
   for (
     let position = 1;
-    position <= Math.min(3, scores.length);
+    position <= Math.min(places, scores.length);
     position++
   ) {
     const points = scores[position - 1];

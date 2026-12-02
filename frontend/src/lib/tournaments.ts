@@ -27,6 +27,9 @@ export interface Tournament {
   season: number;
 
   inscription: number;
+  inscriptionPesos?: number;
+  jornada?: number;
+  prizePlaces?: 2 | 3;
   currency: "COP" | "USD";
 
   prize: number;
@@ -66,6 +69,20 @@ export async function getMyTournamentHistory(): Promise<Tournament[]> {
   return apiFetch<Tournament[]>(
     "/tournaments/my-history",
   );
+}
+
+export interface JornadaOption {
+  id: number;
+  name: string;
+  season: number;
+  startsAt: string;
+  endsAt: string;
+  active: boolean;
+  firstMatchAt: string;
+}
+
+export async function getJornadas(): Promise<JornadaOption[]> {
+  return apiFetch<JornadaOption[]>("/tournaments/jornadas");
 }
 
 export async function getCurrentPlayerTournament(): Promise<
@@ -153,7 +170,9 @@ export async function openTournament(input: {
   name: string;
   description?: string;
   inscription: number;
+  inscriptionCop?: number;
   currency: 'COP' | 'USD';
+  prizePlaces: 2 | 3;
   matchIds: number[];
 }): Promise<Tournament> {
   return apiFetch<Tournament>('/tournaments/open', {
@@ -285,6 +304,18 @@ export interface TournamentDetail
   participants: TournamentParticipant[];
 }
 
+export interface RankingPick {
+  matchId: number;
+  homeTeam: string;
+  awayTeam: string;
+  homeLogo?: string | null;
+  awayLogo?: string | null;
+  score?: string | null;
+  result?: "HOME" | "DRAW" | "AWAY" | null;
+  selection: "HOME" | "DRAW" | "AWAY" | null;
+  points: number;
+}
+
 export interface TournamentRankingEntry {
   position: number;
 
@@ -295,6 +326,8 @@ export interface TournamentRankingEntry {
   name: string;
 
   points: number;
+
+  picks?: RankingPick[];
 }
 
 export async function getTournament(
@@ -316,6 +349,7 @@ export interface PollEntrySummary {
     status: string;
     amount: number;
     reference: string;
+    appliedPesos?: number | null;
   } | null;
   predictions: {
     matchId: number;
@@ -421,6 +455,8 @@ export interface TournamentPayment {
 
   paidAt?: string | null;
 
+  appliedPesos?: number | null;
+
   userId: number;
 
   tournamentId: number;
@@ -477,6 +513,16 @@ export async function getMyPayments(): Promise<
   return apiFetch<TournamentPayment[]>(
     "/payments/my",
   );
+}
+
+export async function verifyMyPayments(paymentIds: number[]) {
+  return apiFetch<{
+    payments: Array<{ id: number; status: PaymentStatus; approved: boolean }>;
+    notified: boolean;
+  }>("/payments/verify", {
+    method: "POST",
+    body: JSON.stringify({ paymentIds }),
+  });
 }
 
 export async function getTournamentPayments(
@@ -559,6 +605,9 @@ export interface TournamentPrizeWinner {
   points: number;
   position: number;
   amountCOP: number;
+  prizePesos?: number;
+  paidAmountCOP?: number;
+  balanceCOP?: number;
   paid?: boolean;
   paidAt?: string | null;
   phone?: string | null;
@@ -573,7 +622,9 @@ export interface TournamentPrizesResponse {
   resultsReady?: boolean;
   paymentsReady?: boolean;
   tournamentEnded?: boolean;
-  currency: "COP";
+  currency: "COP" | "USD";
+  prizePlaces?: 2 | 3;
+  inscriptionPesos?: number;
   registeredPaidPlayers?: number;
   revenueCOP?: number;
   prizePoolCOP?: number;
@@ -624,7 +675,10 @@ export interface PublicPrizesResponse {
   published: boolean;
   finalized?: boolean;
   closedAt?: string | null;
-  currency: "COP";
+  currency: "COP" | "USD";
+  prizePlaces?: 2 | 3;
+  inscriptionPesos?: number;
+  registeredPaidPlayers?: number;
   prizes: {
     first: number;
     second: number;
@@ -647,6 +701,8 @@ export interface MyPrize {
   position: number;
   points: number;
   amountCOP: number;
+  prizePesos?: number | null;
+  balancePesos?: number | null;
   provisional?: boolean;
   concept?: "ganancia";
   paid?: boolean;
@@ -666,6 +722,20 @@ export interface MyPrizes {
   history: MyPrize[];
 }
 
+export function owedPrizePesos(prizes: {
+  history: Array<{ balancePesos?: number | null; prizePesos?: number | null }>;
+}) {
+  if (!prizes.history.some((item) =>
+    typeof item.balancePesos === "number" || typeof item.prizePesos === "number"
+  )) {
+    return null;
+  }
+  return prizes.history.reduce(
+    (sum, item) => sum + (item.balancePesos ?? item.prizePesos ?? 0),
+    0,
+  );
+}
+
 export async function getMyPrizes(): Promise<MyPrizes> {
   return apiFetch<MyPrizes>("/tournaments/my-prizes");
 }
@@ -678,15 +748,23 @@ export async function getTournamentPrizesAdmin(
   );
 }
 
+export async function deductPrizeBalance(userId: number, pesos: number) {
+  return apiFetch<{ deducted: number; pesos: number }>(`/users/${userId}/deduct-balance`, {
+    method: "POST",
+    body: JSON.stringify({ pesos }),
+  });
+}
+
 export async function markWinnerPaid(
   tournamentId: number,
   entryId: number,
+  amount: number,
 ) {
   return apiFetch(
     `/tournaments/${tournamentId}/prize-payouts`,
     {
       method: "POST",
-      body: JSON.stringify({ entryId }),
+      body: JSON.stringify({ entryId, amount }),
     },
   );
 }

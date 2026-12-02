@@ -176,7 +176,7 @@ export default function JornadasPage() {
     return (
       <main className="min-h-screen bg-[#071321] text-white">
         <Header />
-        <div className="pt-16">
+        <div className="pt-[calc(5rem+env(safe-area-inset-top))]">
           <GuestPitch
             title="Las jornadas están en tu cuenta"
             lead="Inicia sesión para ver los partidos, los marcadores y el minuto de juego. Desde aquí solo te contamos cómo se participa."
@@ -190,7 +190,7 @@ export default function JornadasPage() {
     <main className="min-h-screen bg-[#071321] text-white">
       <Header />
 
-      <div className="mx-auto max-w-7xl px-4 pb-16 pt-28 sm:px-6">
+      <div className="mx-auto max-w-7xl px-4 pb-16 pt-[calc(7rem+env(safe-area-inset-top))] sm:px-6">
         <section className="mb-10">
           <p className="text-sm font-bold uppercase tracking-[0.2em] text-red-400">
             Total Gol

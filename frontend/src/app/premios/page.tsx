@@ -6,6 +6,22 @@ import Header from "@/components/layout/Header";
 import RankingPages, { RANKING_PAGE_SIZE } from "@/components/ui/RankingPages";
 
 import { getCurrentUser } from "@/lib/auth";
+import {
+  collectedShare,
+  collectedSlice,
+  presentCollected,
+  presentParticipantPrize,
+  presentPrizePesos,
+  presentUsd,
+  presentUsdNumber,
+  prizePesosNumber,
+  storedUsdFromPresented,
+  usdFromCollectedSlice,
+  visitorUsesCop,
+} from "@/lib/money";
+import { walletQaPayoutEnabled, walletSelfServiceEnabled } from "@/lib/wallet";
+import QaWallet from "@/components/wallet/QaWallet";
+import QaBankDesk from "@/components/wallet/QaBankDesk";
 import GuestPitch from "@/components/home/GuestPitch";
 import {
   getCurrentTournament,
@@ -24,14 +40,6 @@ type PrizeItem = {
   label: string;
   amount: number;
 };
-
-function pesos(amount: number) {
-  return new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(amount);
-}
 
 function pollaOptionLabel(item: PublicPrizeHistory) {
   const raw = item.firstMatchAt ?? item.startsAt ?? item.closedAt;
@@ -58,6 +66,7 @@ export default function PremiosPage() {
   const [adminPrizes, setAdminPrizes] = useState<TournamentPrizesResponse | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [payingEntryId, setPayingEntryId] = useState<number | null>(null);
+  const [payAmounts, setPayAmounts] = useState<Record<number, string>>({});
   const [winnerPage, setWinnerPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [listReady, setListReady] = useState(false);
@@ -164,11 +173,14 @@ export default function PremiosPage() {
     setWinnerPage(1);
   }, [selectedId]);
 
+  const prizePlaces = prizes?.prizePlaces === 2 ? 2 : 3;
   const awards: PrizeItem[] = prizes?.prizes
     ? [
         { label: "🥇 Primer lugar", amount: prizes.prizes.first },
         { label: "🥈 Segundo lugar", amount: prizes.prizes.second },
-        { label: "🥉 Tercer lugar", amount: prizes.prizes.third },
+        ...(prizePlaces === 3
+          ? [{ label: "🥉 Tercer lugar", amount: prizes.prizes.third }]
+          : []),
       ]
     : [];
 
@@ -186,14 +198,32 @@ export default function PremiosPage() {
     document.getElementById("ganadores")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  async function payWinner(entryId: number) {
+  async function payWinner(entryId: number, balance: number, balanceCop: number | null) {
     if (!selectedId || payingEntryId !== null) return;
+    const raw = payAmounts[entryId] ?? String(balanceCop ?? presentUsdNumber(balance));
+    const presented = visitorUsesCop()
+      ? Number(raw.replace(/[^\d]/g, ""))
+      : Number(raw.replace(",", ".").replace(/[^\d.]/g, ""));
+    const maxPresented = balanceCop === null ? presentUsdNumber(balance) : prizePesosNumber(balanceCop);
+    const maxLabel = balanceCop === null ? presentUsd(balance) : presentPrizePesos(balanceCop);
+    if (!Number.isFinite(presented) || presented <= 0 || presented > maxPresented) {
+      setError(`Escribe un valor mayor que cero y menor o igual al saldo (${maxLabel}).`);
+      return;
+    }
     setPayingEntryId(entryId);
     setError("");
     try {
-      await markWinnerPaid(selectedId, entryId);
+      const stored = balanceCop === null
+        ? storedUsdFromPresented(presented, balance)
+        : usdFromCollectedSlice(presented, balance, prizePesosNumber(balanceCop));
+      await markWinnerPaid(selectedId, entryId, stored);
       const updated = await getTournamentPrizesAdmin(selectedId);
       setAdminPrizes(updated);
+      setPayAmounts((current) => {
+        const next = { ...current };
+        delete next[entryId];
+        return next;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "No fue posible registrar el pago.");
     } finally {
@@ -205,7 +235,7 @@ export default function PremiosPage() {
     return (
       <main className="min-h-screen bg-[#071321] text-white">
         <Header />
-        <div className="pt-16">
+        <div className="pt-[calc(5rem+env(safe-area-inset-top))]">
           <GuestPitch
             title="Los premios se consultan con tu cuenta"
             lead="Inicia sesión para ver los valores, los ganadores y tu saldo. Sin sesión no publicamos esa información."
@@ -219,7 +249,7 @@ export default function PremiosPage() {
     <main className="min-h-screen bg-[#071321] text-white">
       <Header />
 
-      <div className="mx-auto max-w-6xl px-4 pb-16 pt-28 sm:px-6">
+      <div className="mx-auto max-w-6xl px-4 pb-16 pt-[calc(7rem+env(safe-area-inset-top))] sm:px-6">
         <p className="text-sm font-bold uppercase tracking-widest text-red-400">
           Total Gol
         </p>
@@ -227,7 +257,7 @@ export default function PremiosPage() {
         <h1 className="mt-2 text-4xl font-black">Premios</h1>
 
         <p className="mt-3 text-slate-400">
-          Consulta los premios de primero, segundo y tercer lugar.
+          El premio se reparte entre los ganadores de cada jornada, según las posiciones habilitadas.
         </p>
 
         <section className="mt-8 rounded-3xl border border-white/10 bg-slate-900/70 p-6">
@@ -293,7 +323,7 @@ export default function PremiosPage() {
             )}
 
             {awards.length ? (
-              <div className="mt-6 grid gap-5 md:grid-cols-3">
+              <div className={`mt-6 grid gap-5 ${prizePlaces === 2 ? "md:grid-cols-2" : "md:grid-cols-3"}`}>
                 {awards.map((award) => (
                   <article
                     key={award.label}
@@ -301,7 +331,18 @@ export default function PremiosPage() {
                   >
                     <p className="text-slate-300">{award.label}</p>
                     <p className="mt-3 text-3xl font-black">
-                      {pesos(award.amount)}
+                      {presentCollected(
+                        award.label.includes("Primer")
+                          ? "first"
+                          : award.label.includes("Segundo")
+                            ? "second"
+                            : "third",
+                        adminPrizes?.registeredPaidPlayers ?? prizes.registeredPaidPlayers ?? 0,
+                        adminPrizes?.currency ?? prizes.currency,
+                        award.amount,
+                        prizePlaces,
+                        prizes.inscriptionPesos,
+                      )}
                     </p>
                   </article>
                 ))}
@@ -318,7 +359,7 @@ export default function PremiosPage() {
           <section id="ganadores" className="mt-8 rounded-3xl border border-white/10 bg-slate-900/70 p-6">
             <h2 className="text-2xl font-black">Ganadores y premio de cada uno</h2>
             <p className="mt-2 text-sm text-slate-400">
-              Visible solo para el administrador. Al registrar el pago, el saldo de ese ganador queda en cero.
+              Visible solo para el administrador. Puedes registrar el saldo completo o una parte. Lo que no se pague queda guardado.
             </p>
             <div className="mt-6">
               <RankingPages
@@ -328,57 +369,113 @@ export default function PremiosPage() {
                 onPageChange={openWinnerPage}
               />
             </div>
-            <ul className="mt-4 space-y-3">
-              {visibleWinners.map((winner, index) => (
-                <li
-                  key={`${winner.entryId ?? winner.userId}-${index}`}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-950/60 p-4"
-                >
-                  <div>
-                    <p className="font-bold">Puesto {winner.position}: {winner.name}</p>
-                    <p className="mt-1 text-sm text-slate-400">
-                      {winner.points} pts
-                      {winner.paid
-                        ? ` · Pago registrado${winner.paidAt ? ` el ${new Date(winner.paidAt).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Bogota" })}` : ""}`
-                        : ""}
-                    </p>
-                    <p className="mt-1 text-sm text-slate-200">
-                      Celular: {winner.phone ?? "Sin celular registrado"}
-                    </p>
-                    {winner.phone && (
-                      <a
-                        href={`https://wa.me/${winner.phone.replace(/\D/g, "")}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mt-2 inline-block text-sm font-bold text-red-400 hover:text-red-300"
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[760px] border-separate border-spacing-y-2 text-left">
+                <thead>
+                  <tr className="text-xs font-bold uppercase tracking-wide text-slate-400">
+                    <th className="px-3 py-2">Puesto</th>
+                    <th className="px-3 py-2">Jugador</th>
+                    <th className="px-3 py-2">Puntos</th>
+                    <th className="px-3 py-2">Premio</th>
+                    <th className="px-3 py-2">Pagado</th>
+                    <th className="px-3 py-2">Saldo</th>
+                    <th className="px-3 py-2">Pago</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleWinners.map((winner, index) => {
+                    const balance = winner.balanceCOP ?? (winner.paid ? 0 : winner.amountCOP);
+                    const paidAmount = winner.paidAmountCOP ?? (winner.paid ? winner.amountCOP : 0);
+                    const entryId = winner.entryId;
+                    const share = typeof winner.prizePesos === "number"
+                      ? winner.prizePesos
+                      : collectedShare(
+                          winner,
+                          winners,
+                          adminPrizes?.registeredPaidPlayers ?? 0,
+                          adminPrizes?.currency ?? "USD",
+                          adminPrizes?.prizePlaces === 2 ? 2 : 3,
+                          adminPrizes?.inscriptionPesos,
+                        );
+                    const paidCop = share === null ? null : collectedSlice(share, paidAmount, winner.amountCOP);
+                    const balanceCop = share === null ? null : collectedSlice(share, balance, winner.amountCOP);
+                    return (
+                      <tr
+                        key={`${entryId ?? winner.userId}-${index}`}
+                        className="bg-slate-950/60"
                       >
-                        Escribir por WhatsApp
-                      </a>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <div className="text-right">
-                      <p className={`text-xl font-black ${winner.paid ? "text-slate-500 line-through" : ""}`}>
-                        {pesos(winner.amountCOP)}
-                      </p>
-                      {winner.paid && (
-                        <p className="text-sm font-bold text-emerald-300">Saldo en cero</p>
-                      )}
-                    </div>
-                    {winner.entryId && !winner.paid && (
-                      <button
-                        type="button"
-                        disabled={payingEntryId !== null}
-                        onClick={() => void payWinner(winner.entryId as number)}
-                        className="rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-500 disabled:opacity-50"
-                      >
-                        {payingEntryId === winner.entryId ? "Pagando..." : "Registrar pago"}
-                      </button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
+                        <td className="rounded-l-xl px-3 py-3 font-bold">{winner.position}</td>
+                        <td className="px-3 py-3">
+                          <p className="font-bold">{winner.name}</p>
+                          {winner.phone && (
+                            <a
+                              href={`https://wa.me/${winner.phone.replace(/\D/g, "")}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sm font-bold text-red-400 hover:text-red-300"
+                            >
+                              WhatsApp
+                            </a>
+                          )}
+                        </td>
+                        <td className="px-3 py-3">{winner.points}</td>
+                        <td className="px-3 py-3 font-black">
+                          {presentParticipantPrize(
+                            winner.prizePesos,
+                            winner,
+                            winners,
+                            adminPrizes?.registeredPaidPlayers ?? 0,
+                            adminPrizes?.currency ?? "USD",
+                            winner.amountCOP,
+                            adminPrizes?.prizePlaces === 2 ? 2 : 3,
+                            adminPrizes?.inscriptionPesos,
+                          )}
+                        </td>
+                        <td className="px-3 py-3">{paidCop === null ? presentUsd(paidAmount) : presentPrizePesos(paidCop)}</td>
+                        <td className="px-3 py-3 font-black">
+                          {balance <= 0 ? (
+                            <span className="text-sm font-bold text-emerald-300">Saldo en cero</span>
+                          ) : (
+                            balanceCop === null ? presentUsd(balance) : presentPrizePesos(balanceCop)
+                          )}
+                        </td>
+                        <td className="rounded-r-xl px-3 py-3">
+                          {entryId && balance > 0 ? (
+                            <form
+                              className="flex items-center gap-2"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void payWinner(entryId, balance, balanceCop);
+                              }}
+                            >
+                              <input
+                                inputMode={visitorUsesCop() ? "numeric" : "decimal"}
+                                aria-label={`Valor a pagar a ${winner.name}`}
+                                value={payAmounts[entryId] ?? String(balanceCop === null ? presentUsdNumber(balance) : prizePesosNumber(balanceCop))}
+                                onChange={(event) => setPayAmounts((current) => ({
+                                  ...current,
+                                  [entryId]: event.target.value,
+                                }))}
+                                className="w-24 rounded-lg border border-white/20 bg-slate-950 px-3 py-2 text-white"
+                              />
+                              <button
+                                type="submit"
+                                disabled={payingEntryId !== null}
+                                className="rounded-xl bg-red-600 px-3 py-2 text-sm font-bold text-white hover:bg-red-500 disabled:opacity-50"
+                              >
+                                {payingEntryId === entryId ? "Pagando..." : "Registrar"}
+                              </button>
+                            </form>
+                          ) : (
+                            <span className="text-sm text-slate-500">Pagado</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
             <div className="mt-4">
               <RankingPages
                 page={currentWinnerPage}
@@ -407,9 +504,26 @@ export default function PremiosPage() {
               </div>
               <p className="text-right">
                 <span className="block text-xs font-bold uppercase tracking-wider text-slate-400">Saldo</span>
-                <span className="text-2xl font-black">{pesos(myPrizes.balanceCOP)}</span>
+                <span className="text-2xl font-black">
+                  {myPrizes.history.some((prize) => typeof prize.balancePesos === "number" || typeof prize.prizePesos === "number")
+                    ? presentPrizePesos(myPrizes.history.reduce(
+                        (sum, prize) => sum + (prize.balancePesos ?? prize.prizePesos ?? 0),
+                        0,
+                      ))
+                    : presentUsd(myPrizes.balanceCOP)}
+                </span>
               </p>
             </div>
+
+            {walletSelfServiceEnabled() && isAdmin && <QaBankDesk />}
+
+            {walletSelfServiceEnabled() && (myPrizes.balanceKind !== "profit" || walletQaPayoutEnabled()) && (
+              <QaWallet
+                onChanged={() => {
+                  void getMyPrizes().then(setMyPrizes).catch(() => undefined);
+                }}
+              />
+            )}
 
             {myPrizes.history.length === 0 ? (
               <p className="mt-6 rounded-xl bg-white/5 p-5 text-slate-300">
@@ -447,7 +561,9 @@ export default function PremiosPage() {
                     </button>
                     <div className="text-right">
                       <p className={`text-xl font-black ${prize.paid ? "text-slate-500 line-through" : ""}`}>
-                        {pesos(prize.amountCOP)}
+                        {typeof prize.prizePesos === "number"
+                          ? presentPrizePesos(prize.prizePesos)
+                          : presentUsd(prize.amountCOP)}
                       </p>
                       {prize.paid && (
                         <p className="text-sm font-bold text-emerald-300">Saldo en cero</p>

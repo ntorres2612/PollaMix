@@ -53,14 +53,21 @@ export class FootballApiService {
     try {
       const now =
         new Date();
+      const graceStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
       const tournaments =
         await this.prisma.tournament.findMany({
           where: {
             active: true,
-            endsAt: {
-              gte: now,
-            },
+            OR: [
+              { endsAt: { gte: now } },
+              {
+                endsAt: { gte: graceStart },
+                tournamentMatches: {
+                  some: { match: { finished: false } },
+                },
+              },
+            ],
           },
 
           select: {
@@ -132,14 +139,7 @@ export class FootballApiService {
         (match) => match.date.getTime() <= horizon,
       );
 
-      const byDate = new Map<string, number[]>();
-
-      for (const match of due) {
-        const day = match.date.toISOString().slice(0, 10);
-        const ids = byDate.get(day) ?? [];
-        ids.push(match.apiId);
-        byDate.set(day, ids);
-      }
+      const apiIds = [...new Set(due.map((match) => match.apiId))];
 
       console.log(
         '[CRON] Pollas activas:',
@@ -158,18 +158,21 @@ export class FootballApiService {
         error?: string;
       }> = [];
 
-      for (const [date, apiIds] of byDate) {
+      for (let index = 0; index < apiIds.length; index += 20) {
+        const batch = apiIds.slice(index, index + 20);
+        const label = batch.join('-');
         try {
           const result =
             await this.updateResults(
               0,
               0,
-              { date, apiIds },
+              { date: label, apiIds: batch },
             );
 
           console.log(
-            '[CRON] Marcadores del',
-            date + ':',
+            '[CRON] Marcadores de',
+            batch.length,
+            'partidos:',
             result.updated,
             'actualizados,',
             result.scored,
@@ -177,7 +180,7 @@ export class FootballApiService {
           );
 
           results.push({
-            date,
+            date: label,
             success: true,
             result,
           });
@@ -190,13 +193,12 @@ export class FootballApiService {
               : String(error);
 
           console.warn(
-            '[CRON] No se pudieron actualizar los marcadores del',
-            date + '.',
+            '[CRON] No se pudieron actualizar los marcadores.',
             message,
           );
 
           results.push({
-            date,
+            date: label,
             success: false,
             error: message,
           });
@@ -822,15 +824,23 @@ export class FootballApiService {
       apiIds: number[];
     },
   ) {
+    const requestedIds = scope
+      ? [...new Set(
+          scope.apiIds.filter((id) => Number.isSafeInteger(id) && id > 0),
+        )].slice(0, 20)
+      : [];
+
     const response =
       await this.client.get(
         '/fixtures',
-        scope
-          ? { date: scope.date }
-          : {
-              league: leagueId,
-              season,
-            },
+        requestedIds.length > 0
+          ? { ids: requestedIds.join('-') }
+          : scope
+            ? { date: scope.date }
+            : {
+                league: leagueId,
+                season,
+              },
       );
 
     if (
@@ -961,6 +971,17 @@ export class FootballApiService {
           : existingMatch.date;
 
       const live = this.readLiveClock(fixture);
+      const recordedResult =
+        existingMatch.finished &&
+        existingMatch.scoredAt !== null &&
+        existingMatch.homeScore !== null &&
+        existingMatch.awayScore !== null &&
+        !finished;
+
+      if (recordedResult) {
+        ignored++;
+        continue;
+      }
 
       const committedScoring = await this.prisma.$transaction(async (tx) => {
       await lockMatchForPrizeSafeUpdate(tx, existingMatch.id);

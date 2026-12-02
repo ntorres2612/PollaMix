@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { getToken } from "@/lib/auth";
+import { presentUsd } from "@/lib/money";
 
 type Winner = {
   userId: number;
@@ -93,12 +94,7 @@ export default function GanadoresPage() {
     return () => { active = false; };
   }, [id, router]);
 
-  const money = (value: number) =>
-    new Intl.NumberFormat("es-CO", {
-      style: "currency",
-      currency: "COP",
-      maximumFractionDigits: 0,
-    }).format(value);
+  const money = (value: number) => presentUsd(value);
 
   return (
     <main className="min-h-screen bg-[#071321] px-5 py-16 text-white">

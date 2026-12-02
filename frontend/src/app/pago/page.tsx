@@ -29,22 +29,25 @@ import {
 } from "@/lib/tournaments";
 
 import { getCurrentUser } from "@/lib/auth";
+import { presentInscription } from "@/lib/money";
 
 function formatCurrency(
   value: number,
   currency: "COP" | "USD" = "COP",
+  pesos?: number,
 ) {
-  const formatted = new Intl.NumberFormat(
-    currency === "USD" ? "en-US" : "es-CO",
-    {
-      style: "currency",
-      currency,
-      minimumFractionDigits: currency === "USD" ? 2 : 0,
-      maximumFractionDigits: currency === "USD" ? 2 : 0,
-    },
-  ).format(value);
+  if (currency === "USD") return presentInscription(value, currency, pesos);
 
-  return currency === "USD" ? `US${formatted}` : formatted;
+  return new Intl.NumberFormat("es-CO", {
+    style: "currency",
+    currency: "COP",
+    maximumFractionDigits: 0,
+  }).format(value);
+}
+
+function duePesos(full?: number | null, applied?: number | null) {
+  if (!full || !applied || applied <= 0 || applied >= full) return full ?? undefined;
+  return full - applied;
 }
 
 function formatDate(
@@ -131,11 +134,11 @@ export default function PaymentPage() {
 
   const loadData =
     useCallback(
-      async () => {
+      async (silent = false) => {
 
         try {
 
-          setLoading(true);
+          if (!silent) setLoading(true);
           setError("");
 
           const currentTournament =
@@ -468,7 +471,7 @@ export default function PaymentPage() {
               </p>
 
               <p className="mt-2 text-2xl font-black text-white">
-                {formatCurrency(tournament.inscription, tournament.currency)}
+                {formatCurrency(tournament.inscription, tournament.currency, tournament.inscriptionPesos)}
               </p>
 
             </div>
@@ -587,15 +590,19 @@ export default function PaymentPage() {
                   </h2>
 
                   <p className="mt-3 text-slate-300">
-                    Cada pronóstico se paga por separado. El valor de cada uno es {formatCurrency(tournament.inscription, tournament.currency)}.
+                    {pendingPayments.some((payment) => (payment.appliedPesos ?? 0) > 0)
+                      ? `El saldo cubrió ${formatCurrency(0, "USD", pendingPayments[0]?.appliedPesos ?? 0)}. Falta consignar ${formatCurrency(tournament.inscription, tournament.currency, duePesos(tournament.inscriptionPesos, pendingPayments[0]?.appliedPesos))}.`
+                      : `Cada pronóstico se paga por separado. El valor de cada uno es ${formatCurrency(tournament.inscription, tournament.currency, tournament.inscriptionPesos)}. Cuando el pago ya se haya realizado, pulsa Verificar pago.`}
                   </p>
 
                   <BreBPaymentCard
                     amount={tournament.inscription}
+                    inscriptionPesos={duePesos(tournament.inscriptionPesos, pendingPayments[0]?.appliedPesos)}
                     currency={tournament.currency}
                     conceptCodes={pendingPayments.map(
                       (payment) => `GP${payment.id}`,
                     )}
+                    onVerified={() => { void loadData(true); }}
                   />
 
                 </div>
@@ -618,7 +625,13 @@ export default function PaymentPage() {
                 <div className="mt-4 grid gap-2 text-sm sm:grid-cols-3">
                   <p className="text-slate-200">
                     <span className="block text-xs text-slate-400">Valor</span>
-                    {formatCurrency(latestPayment.amount, latestPayment.currency)}
+                    {formatCurrency(
+                      latestPayment.amount,
+                      latestPayment.currency,
+                      latestPayment.status === "PENDING"
+                        ? duePesos(tournament.inscriptionPesos, latestPayment.appliedPesos)
+                        : tournament.inscriptionPesos,
+                    )}
                   </p>
                   <p className="break-all text-slate-200">
                     <span className="block text-xs text-slate-400">Referencia</span>
@@ -698,7 +711,13 @@ export default function PaymentPage() {
 
                       <p className="text-slate-300">
                         <span className="block text-xs text-slate-500">Valor</span>
-                        {formatCurrency(payment.amount, payment.currency)}
+                        {formatCurrency(
+                          payment.amount,
+                          payment.currency,
+                          payment.status === "PENDING"
+                            ? duePesos(tournament.inscriptionPesos, payment.appliedPesos)
+                            : tournament.inscriptionPesos,
+                        )}
                       </p>
 
                       <p className="break-all text-slate-300">
@@ -786,7 +805,7 @@ export default function PaymentPage() {
                   </label>
 
                   <div className="mt-2 rounded-xl border border-white/10 bg-slate-950/70 px-4 py-3 text-lg font-black text-white">
-                    {formatCurrency(tournament.inscription, tournament.currency)}
+                    {formatCurrency(tournament.inscription, tournament.currency, tournament.inscriptionPesos)}
                   </div>
 
                   <p className="mt-2 text-xs text-slate-500">

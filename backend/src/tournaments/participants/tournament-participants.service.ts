@@ -10,6 +10,8 @@ import {
 } from '@prisma/client';
 
 import { PrismaService } from '../../prisma/prisma.service';
+import { inscriptionIsValid } from '../inscription-amount';
+import { closeAtFromKickoffs } from '../prediction-window';
 
 @Injectable()
 export class TournamentParticipantsService {
@@ -65,7 +67,11 @@ export class TournamentParticipantsService {
 
         const tournament = await tx.tournament.findUniqueOrThrow({
           where: { id: tournamentId },
-          select: { resultsPublishedAt: true, resultsRevisedAt: true },
+          select: {
+            resultsPublishedAt: true,
+            resultsRevisedAt: true,
+            currency: true,
+          },
         });
 
         const closure = await tx.tournamentPrizeClosure.findUnique({
@@ -137,7 +143,7 @@ export class TournamentParticipantsService {
             tournamentId,
             userId,
             status: 'APPROVED',
-            currency: 'COP',
+            currency: tournament.currency,
             OR: [
               { participantId: participant.id },
               { participantId: null },
@@ -242,16 +248,29 @@ export class TournamentParticipantsService {
             );
           }
 
+          const selectedMatches = await tx.tournamentMatch.findMany({
+            where: { tournamentId },
+            select: { match: { select: { date: true } } },
+          });
+          const closeAt = closeAtFromKickoffs(
+            selectedMatches.map((row) => row.match.date),
+          );
+          const registrationEndsAt =
+            closeAt ?? tournament.registrationEndsAt;
+          const startsAt = closeAt
+            ? new Date(closeAt.getTime() + 60 * 1000)
+            : tournament.startsAt;
+
           if (
             now < tournament.registrationStartsAt ||
-            now >= tournament.registrationEndsAt
+            now >= registrationEndsAt
           ) {
             throw new BadRequestException(
               'Las inscripciones no están abiertas.',
             );
           }
 
-          if (now >= tournament.startsAt) {
+          if (now >= startsAt) {
             throw new BadRequestException(
               'La Polla ya comenzó.',
             );
@@ -288,11 +307,9 @@ export class TournamentParticipantsService {
             );
           }
 
-          // Este flujo recibe importes enteros en COP.
           if (
-            tournament.currency !== 'COP' ||
-            !Number.isSafeInteger(tournament.inscription) ||
-            tournament.inscription <= 0
+            (tournament.currency !== 'COP' && tournament.currency !== 'USD') ||
+            !inscriptionIsValid(tournament.inscription, tournament.currency)
           ) {
             throw new BadRequestException(
               'El valor de inscripción no es válido.',

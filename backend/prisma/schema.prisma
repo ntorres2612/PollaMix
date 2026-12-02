@@ -39,6 +39,10 @@ model User {
   noCorrectionResolutions TournamentClaimNoCorrectionResolution[]
   prizePayouts PrizePayout[] @relation("PrizeWinner")
   prizePayoutsRegistered PrizePayout[] @relation("PrizePayer")
+  walletMovements WalletMovement[]
+  walletTopUps WalletTopUp[]
+  walletWithdrawals WalletWithdrawal[]
+  walletStakes WalletStake[]
   notifications Notification[]
   mailboxConnections MailboxConnection[]
 }
@@ -72,6 +76,8 @@ model Tournament {
   season Int
 
   inscription Float
+  inscriptionCop Int?
+  prizePlaces Int?
   currency    String @default("COP")
   prize       Float
   maxPlayers  Int
@@ -241,6 +247,7 @@ model Payment {
   reference String
   status    String
   method    String?
+  appliedPesos Int?
   createdAt DateTime  @default(now())
   paidAt    DateTime?
 
@@ -318,6 +325,68 @@ model TournamentPrizeClosure {
   closedAt     DateTime @default(now())
 }
 
+// Saldo de prueba que el jugador recarga, retira o usa para apostar.
+// Solo se mueve cuando WALLET_SELF_SERVICE está activo.
+model WalletMovement {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  amount    Float
+  kind      String
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model WalletTopUp {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  amount    Float
+  status    String
+  createdAt DateTime  @default(now())
+  paidAt    DateTime?
+  providerRef String?
+  provider    String?
+  checkoutQr  String?
+
+  @@index([userId, status])
+}
+
+model WalletStake {
+  id           Int      @id @default(autoincrement())
+  userId       Int
+  user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  paymentId    Int
+  entryId      Int
+  tournamentId Int
+  amount       Float
+  status       String
+  createdAt    DateTime @default(now())
+
+  @@index([userId, status])
+  @@index([status])
+  @@index([paymentId])
+}
+
+model WalletWithdrawal {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  amount    Float
+  method    String
+  account   String
+  holder    String
+  status    String
+  createdAt DateTime  @default(now())
+  sentAt    DateTime?
+  providerRef String?
+  provider    String?
+
+  @@index([userId, status])
+  @@index([status])
+}
+
 model PrizePayout {
   id           Int      @id @default(autoincrement())
   tournamentId Int
@@ -325,12 +394,12 @@ model PrizePayout {
   entryId      Int?
   userId       Int
   user         User     @relation("PrizeWinner", fields: [userId], references: [id], onDelete: Restrict)
-  amountCOP    Int
+  amountCOP    Float
   paidAt       DateTime @default(now())
   adminId      Int
   admin        User     @relation("PrizePayer", fields: [adminId], references: [id], onDelete: Restrict)
 
-  @@unique([tournamentId, entryId])
+  @@index([tournamentId, entryId])
   @@index([userId])
   @@index([tournamentId])
 }

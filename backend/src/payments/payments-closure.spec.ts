@@ -72,6 +72,7 @@ describe('PaymentsService - protección del cierre', () => {
 
     service = new PaymentsService(
       prisma as unknown as PrismaService,
+      { notifyPaymentReview: async () => undefined } as never,
     );
   });
 

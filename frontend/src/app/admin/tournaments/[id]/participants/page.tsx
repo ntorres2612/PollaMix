@@ -15,6 +15,7 @@ import {
 } from "next/navigation";
 
 import { getCurrentUser } from "@/lib/auth";
+import { presentInscription } from "@/lib/money";
 
 import {
   buildAdminSlips,
@@ -26,17 +27,8 @@ import {
   PaymentStatus,
 } from "@/lib/tournaments";
 
-function formatCurrency(
-  value: number,
-) {
-  return new Intl.NumberFormat(
-    "es-CO",
-    {
-      style: "currency",
-      currency: "COP",
-      maximumFractionDigits: 0,
-    },
-  ).format(value);
+function formatCurrency(value: number, pesos?: number) {
+  return presentInscription(value, "USD", pesos);
 }
 
 function formatDate(
@@ -573,6 +565,7 @@ export default function TournamentParticipantsPage() {
               <p className="mt-2 font-bold text-white">
                 {formatCurrency(
                   tournament.inscription,
+                  tournament.inscriptionPesos,
                 )}
               </p>
 
@@ -588,7 +581,7 @@ export default function TournamentParticipantsPage() {
                 Según inscritos
               </p>
               <p className="mt-1 text-xs text-slate-400">
-                67,81% · 70% / 20% / 10%
+                Se reparte entre los ganadores de esta jornada.
               </p>
 
             </div>
@@ -834,6 +827,7 @@ export default function TournamentParticipantsPage() {
                             <td className="px-6 py-5 text-sm font-semibold text-slate-300">
                               {formatCurrency(
                                 tournament.inscription,
+                                tournament.inscriptionPesos,
                               )}
                             </td>
 
@@ -1101,6 +1095,7 @@ export default function TournamentParticipantsPage() {
                             <span className="font-semibold text-slate-300">
                               {formatCurrency(
                                 tournament.inscription,
+                                tournament.inscriptionPesos,
                               )}
                             </span>
 

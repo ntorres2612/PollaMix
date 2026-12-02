@@ -140,6 +140,14 @@ export class GmailMailboxService {
     return this.sync();
   }
 
+  async syncForVerification() {
+    const started = Date.now();
+    while (this.running && Date.now() - started < 15000) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return this.sync();
+  }
+
   async sync() {
     if (this.running || !this.configured()) return { imported: 0 };
     const connection = await this.prisma.mailboxConnection.findFirst({
@@ -154,7 +162,7 @@ export class GmailMailboxService {
         access,
         '/users/me/messages?maxResults=20&q=' +
           encodeURIComponent(
-            'newer_than:14d (recibiste OR abono OR "te envió" OR "te envio" OR "te han enviado" OR GP)',
+            'newer_than:14d (recibiste OR abono OR "te envió" OR "te envio" OR "te han enviado" OR GP OR WR)',
           ),
       );
 

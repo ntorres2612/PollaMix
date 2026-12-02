@@ -37,6 +37,15 @@ const SENIOR_NATIONAL_TEAM_LEAGUE_IDS = new Set([
   808, 858, 960, 1163, 1169,
 ]);
 
+// Copas de clubes y torneos de selecciones mayores. API-Football v3.
+const MAJOR_COMPETITION_LEAGUE_IDS = new Set([
+  2, 3, 848, 531,
+  13, 11, 541,
+  16, 17, 12,
+  15, 772,
+  1, 4, 5, 9, 22,
+]);
+
 export function isFirstDivisionLeague(leagueId: number) {
   return FIRST_DIVISION_LEAGUE_IDS.has(leagueId);
 }
@@ -45,8 +54,14 @@ export function isSeniorNationalTeamLeague(leagueId: number) {
   return SENIOR_NATIONAL_TEAM_LEAGUE_IDS.has(leagueId);
 }
 
+export function isMajorCompetition(leagueId: number) {
+  return MAJOR_COMPETITION_LEAGUE_IDS.has(leagueId);
+}
+
 export function isBoardLeague(leagueId: number) {
-  return isFirstDivisionLeague(leagueId) || isSeniorNationalTeamLeague(leagueId);
+  return isFirstDivisionLeague(leagueId)
+    || isSeniorNationalTeamLeague(leagueId)
+    || isMajorCompetition(leagueId);
 }
 
 const YOUTH_OR_WOMEN = /\bU\d{2}\b|\bunder[-\s]?\d{2}\b|\b(women|woman|femenina|femenino)\b|\sW$/i;
@@ -56,7 +71,7 @@ export function isSeniorSquad(name: string) {
 }
 
 export function isBoardFixture(leagueId: number, home: string, away: string) {
-  if (isFirstDivisionLeague(leagueId)) return true;
+  if (isFirstDivisionLeague(leagueId) || isMajorCompetition(leagueId)) return true;
   if (!isSeniorNationalTeamLeague(leagueId)) return false;
   return isSeniorSquad(home) && isSeniorSquad(away);
 }

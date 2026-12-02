@@ -3,8 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
-import Container from '@/components/ui/Container';
 import { getCurrentUser, isAuthenticated } from '@/lib/auth';
+import { presentCollected } from '@/lib/money';
 import {
   getTournaments,
   getTournamentPrizesAdmin,
@@ -35,13 +35,16 @@ function TournamentPrizeCell({
       ? 'No disponible'
       : closed
         ? typeof pool === 'number' && Number.isFinite(pool)
-          ? pool.toLocaleString('es-CO', {
-              style: 'currency',
-              currency: 'COP',
-              maximumFractionDigits: 0,
-            })
+          ? presentCollected(
+              'pool',
+              prizes.registeredPaidPlayers ?? 0,
+              prizes.currency,
+              pool,
+              prizes.prizePlaces === 2 ? 2 : 3,
+              prizes.inscriptionPesos,
+            )
           : 'No disponible'
-        : '67,81% de lo recaudado';
+        : 'Lo define el administrador';
 
   return (
     <div className="rounded-xl bg-slate-950/60 p-4">
@@ -137,20 +140,14 @@ export default function AdminTournamentsPage() {
 
   if (loading) {
     return (
-      <main className="min-h-screen bg-slate-950 py-10 text-white">
-        <Container>
-          <div className="py-20 text-center text-slate-400">
-            Cargando Pollas...
-          </div>
-        </Container>
-      </main>
+      <div className="py-20 text-center text-slate-400">
+        Cargando Pollas...
+      </div>
     );
   }
 
   return (
-    <main className="min-h-screen bg-slate-950 py-10 text-white">
-      <Container>
-        <div className="mx-auto max-w-6xl">
+    <div>
           <button
             type="button"
             onClick={() => router.push('/')}
@@ -263,8 +260,6 @@ export default function AdminTournamentsPage() {
               ))}
             </div>
           )}
-        </div>
-      </Container>
-    </main>
+    </div>
   );
 }

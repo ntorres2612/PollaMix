@@ -1,5 +1,7 @@
 import {
   calculatePrizeDistribution,
+  equalizeTiedShares,
+  splitEqualShares,
 } from './prize-distribution';
 
 describe('Distribución de premios GolPro', () => {
@@ -44,6 +46,9 @@ describe('Distribución de premios GolPro', () => {
       75947,
       75947,
     ]);
+    expect(
+      equalizeTiedShares(first).map((winner) => winner.amountCOP),
+    ).toEqual([75947.34, 75947.33, 75947.33]);
 
     expect(
       result.winners.find((p) => p.userId === 4)?.position,
@@ -89,6 +94,22 @@ describe('Distribución de premios GolPro', () => {
     );
   });
 
+  it('en la cuarta jornada solo premia primero y segundo', () => {
+    const result = calculatePrizeDistribution(
+      200000,
+      [
+        { userId: 1, points: 10 },
+        { userId: 2, points: 8 },
+        { userId: 3, points: 6 },
+      ],
+      2,
+    );
+
+    expect(result.thirdCOP).toBe(0);
+    expect(result.secondCOP).toBe(result.prizePoolCOP - result.firstCOP);
+    expect(result.winners.map((winner) => winner.position)).toEqual([1, 2]);
+  });
+
   it('no premia una cuarta puntuación distinta', () => {
     const result = calculatePrizeDistribution(
       480000,
@@ -112,6 +133,10 @@ describe('Distribución de premios GolPro', () => {
         { userId: 1, points: 90 },
       ]),
     ).toThrow();
+  });
+
+  it('parte un premio en dólares entre tres empatados con centavos', () => {
+    expect(splitEqualShares(26, 3)).toEqual([8.67, 8.67, 8.66]);
   });
 
   it('no inventa ganadores si faltan posiciones', () => {
